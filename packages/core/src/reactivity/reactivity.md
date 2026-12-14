@@ -53,6 +53,18 @@ ordering metadata separate from the array of links. Repeated reads in
 the same order reuse their positions. Reentrant writes use their own
 worklists, and all pending effects are marked before callbacks run.
 
+A detached computation combines the bits of its direct and transitive
+inputs into a 32-bit mask. If there was exactly one write and its bit is
+absent, the cached value is still valid. Collisions and multiple writes
+require exact version checks. Validation walks the graph iteratively,
+without retaining a path after it returns. Source teardown requires
+checking all inputs to avoid applying an equality function to a cleared
+value. A successful read after an error rebuilds the mask.
+
+A repeated read first checks the next position in the input list. A change
+of order falls back to lookup by source. For a short unordered observer
+list, insertion sort also compacts gaps and updates the reverse indices.
+
 ## Public API Description
 
 ### `atom<T>(initialValue, options?): SourceAtom<T>`

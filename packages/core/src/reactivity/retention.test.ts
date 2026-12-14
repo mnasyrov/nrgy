@@ -451,4 +451,100 @@ describe('computed lifetimes', () => {
     sub.destroy();
     for (const input of [...values, ...parts, wide]) expectObservers(input);
   });
+
+  it('sees a later destroyed input even when the first input changed', () => {
+    const first = atom(0);
+    const last: SourceAtom<number> = atom(1, { onDestroy: () => last.set(2) });
+    const view = compute(() => first() + last(), { equal: () => true });
+    expect(view()).toBe(1);
+    last.destroy();
+    first.set(1);
+    expect(view()).toBe(3);
+  });
+
+  it('invalidates a detached parent across multiple child resets', () => {
+    const left: SourceAtom<number> = atom(1, { onDestroy: () => left.set(2) });
+    const right: SourceAtom<number> = atom(1, {
+      onDestroy: () => right.set(2),
+    });
+    const sum = compute(() => left() + right());
+    const view = compute(() => sum(), { equal: () => true });
+    expect(view()).toBe(2);
+    left.destroy();
+    expect(sum()).toBe(3);
+    right.destroy();
+    expect(sum()).toBe(4);
+    expect(view()).toBe(4);
+  });
+
+  it('validates colliding inputs, branch changes and multiple writes', () => {
+    const inputs = Array.from({ length: 65 }, (_, i) => atom(i));
+    const selected = atom(0);
+    let reads = 0;
+    const child = compute(() => {
+      reads++;
+      return inputs[selected()]();
+    });
+    const view = compute(() => child() * 2);
+    expect(view()).toBe(0);
+    inputs[32].set(33);
+    expect(view()).toBe(0);
+    expect(reads).toBe(1);
+    inputs[0].set(2);
+    inputs[1].set(3);
+    expect(view()).toBe(4);
+    selected.set(32);
+    expect(view()).toBe(66);
+    inputs[32].set(34);
+    expect(view()).toBe(68);
+    selected.set(63);
+    expect(view()).toBe(126);
+    inputs[63].set(100);
+    expect(view()).toBe(200);
+    for (const input of inputs) expectObservers(input);
+  });
+
+  it('does not skip a dependency that recovered from an error', () => {
+    let failed = true;
+    const child = compute(() => {
+      if (failed) throw new Error('offline');
+      return 42;
+    });
+    const view = compute(() => {
+      try {
+        return child();
+      } catch {
+        return 0;
+      }
+    });
+    expect(view()).toBe(0);
+    failed = false;
+    expect(child()).toBe(42);
+    atom(0).set(1);
+    expect(view()).toBe(42);
+  });
+
+  it.each([
+    5, 16,
+  ])('repairs indexed links in sparse reordered lists of %i', (size) => {
+    const input = atom(0);
+    const outputs = Array.from({ length: size }, (_, i) =>
+      compute(() => input() + i),
+    );
+    for (const output of outputs) output();
+    const seen: number[] = [];
+    const handles = outputs
+      .slice()
+      .reverse()
+      .map((output) => syncEffect(output, (v) => seen.push(v)));
+    handles[1].destroy();
+    seen.length = 0;
+    input.set(1);
+    expect(seen).toEqual(
+      outputs.map((_, i) => i + 1).filter((v) => v !== size - 1),
+    );
+    expectObservers(input, size - 1);
+    for (const handle of handles) handle.destroy();
+    expectObservers(input);
+  });
 });
