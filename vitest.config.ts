@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 const nrgyPackages = [
   'core',
@@ -12,6 +12,7 @@ const nrgyPackages = [
 export default defineConfig({
   test: {
     globals: true,
+    exclude: [...configDefaults.exclude, '.claude/worktrees/**'],
     environment: 'happy-dom',
     alias: {
       ...getNrgyPackageAliases(nrgyPackages),
