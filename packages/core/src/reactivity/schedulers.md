@@ -25,6 +25,11 @@ The module exposes one shared scheduler interface and two concrete strategies:
 This separation allows the runtime to handle synchronous effects, asynchronous
 effects, and controller lifecycle callbacks uniformly.
 
+An idle synchronous scheduler runs the first task directly when its queue
+is empty. Tasks added during execution or a pause still enter the ring buffer
+and run in insertion order once the current task finishes and the scheduler
+is ready.
+
 ## Public API Description
 
 ### `type TaskScheduler<Task>`

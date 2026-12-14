@@ -30,6 +30,29 @@ The internal architecture is built from several layers:
 This design supports lazy derivations, deterministic propagation, and explicit
 control over deferred effects.
 
+## Observer lifetime
+
+An observed computation holds one indexed reverse link per dependency. When
+its last reader leaves, the runtime disconnects the upstream chain. A retained
+computed atom can validate its cached inputs on the next read and reconnect
+on the next subscription. When a source is destroyed, detached readers
+recognize the invalidated revision on demand, even across nested caches.
+Reading a computed atom outside a tracked context
+does not register a permanent observer.
+
+The runtime clears removed slots immediately, compacts sparse lists in
+notification order, and preserves pending deliveries across source teardown.
+For compatibility with 2.0, a live computation can receive one last
+invalidation from a plain atom in the previous branch. These links are
+discarded on a subsequent branch switch or after the last unsubscribe.
+Use pure computations and avoid relying on redundant notifications.
+
+Active computations stamp each input once per evaluation. If every input
+was read, recomputation can skip pruning. The observer list keeps its
+ordering metadata separate from the array of links. Repeated reads in
+the same order reuse their positions. Reentrant writes use their own
+worklists, and all pending effects are marked before callbacks run.
+
 ## Public API Description
 
 ### `atom<T>(initialValue, options?): SourceAtom<T>`

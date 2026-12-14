@@ -105,8 +105,21 @@ export function createSyncTaskScheduler<Task>(
   return {
     isEmpty: () => isEmptyFastRingBuffer(queue),
     schedule: (entry) => {
-      pushFastRingBuffer(queue, entry);
-      if (!isActive) execute();
+      // Avoid a ring-buffer round trip when no older work is pending.
+      // Nested schedules must still wait for the current callback to finish.
+      if (isActive || isPaused || !isEmptyFastRingBuffer(queue)) {
+        pushFastRingBuffer(queue, entry);
+        if (!isActive && !isPaused) execute();
+        return;
+      }
+
+      isActive = true;
+      try {
+        taskExecutor(entry);
+      } finally {
+        isActive = false;
+      }
+      if (!isEmptyFastRingBuffer(queue)) execute();
     },
     execute,
 

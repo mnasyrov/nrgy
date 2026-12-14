@@ -1,0 +1,454 @@
+import { describe, expect, it } from 'vitest';
+import { createScope } from '../scope/createScope';
+import { createAtomSubject } from '../utils/atomSubject';
+import { batch } from '../utils/batch';
+import { runEffects } from '../utils/runEffects';
+import {
+  ATOM_SYMBOL,
+  atom,
+  compute,
+  effect,
+  getAtomNode,
+  syncEffect,
+} from './reactivity';
+import type { Atom, SourceAtom } from './types';
+
+function expectObservers(source: Atom<unknown>, live = 0, maxSlots = live) {
+  const list = getAtomNode(source).observerRefs;
+  const items = list?.items ?? [];
+  expect(items.filter((ref) => ref?.node)).toHaveLength(live);
+  expect(list?.live ?? 0).toBe(live);
+  expect(items.length).toBeLessThanOrEqual(maxSlots);
+  for (let i = 0; i < items.length; i++) {
+    if (items[i]) expect(items[i]?.index).toBe(i);
+  }
+}
+
+describe.each([true, false])('observer retention (sync = %s)', (sync) => {
+  it.each([1, 100, 10_000])('releases %i private computations', (count) => {
+    for (const period of [Infinity, 50, 1]) {
+      const source = atom(0);
+      let calls = 0;
+      for (let i = 1; i <= count; i++) {
+        const value = compute(() => source() % 2);
+        const sub = effect(value, () => calls++, { sync });
+        if (!sync) runEffects();
+        sub.destroy();
+        if (i % period === 0) source.set(i);
+      }
+      expectObservers(source);
+      source.set(-1);
+      source.set(-2);
+      runEffects();
+      expectObservers(source);
+      expect(calls).toBe(count);
+    }
+  });
+
+  it('bounds storage while one reader stays subscribed', () => {
+    const source = atom(0);
+    const shared = compute(() => source() + 1);
+    const values: number[] = [];
+    const reader = effect(shared, (v) => values.push(v), { sync });
+    runEffects();
+    for (let i = 0; i < 10_000; i++) {
+      const sub = effect(shared, () => {}, { sync });
+      if (!sync) runEffects();
+      sub.destroy();
+    }
+    expectObservers(source, 1);
+    expectObservers(shared, 1, 64);
+    source.set(1);
+    runEffects();
+    expect(values).toEqual([1, 2]);
+    reader.destroy();
+    reader.destroy();
+    expectObservers(shared);
+    expectObservers(source);
+  });
+});
+
+describe('computed lifetimes', () => {
+  it('keeps one edge per sibling on an unchanged dependency', () => {
+    const a = atom(0);
+    const b = atom(1);
+    const left = compute(() => a() + b());
+    const right = compute(() => a() * b());
+    const total = compute(() => left() + right());
+    const values: number[] = [];
+    const sub = syncEffect(total, (v) => values.push(v));
+    for (let i = 1; i <= 100; i++) a.set(i);
+    expectObservers(b, 2);
+    b.set(2);
+    expect(values).toHaveLength(102);
+    expect(values[101]).toBe(302);
+    sub.destroy();
+    for (const node of [a, b, left, right, total]) expectObservers(node);
+  });
+
+  it('validates the detached cache and reconnects nested computations', () => {
+    const source = atom(1);
+    const inner = compute(() => source() * 2);
+    const outer = compute(() => ({ value: inner() }));
+    const values: { value: number }[] = [];
+    const subscribe = () => syncEffect(outer, (v) => values.push(v));
+    subscribe().destroy();
+    expect(outer()).toBe(values[0]);
+    source.set(2);
+    const snapshot = outer();
+    expect(snapshot).toEqual({ value: 4 });
+    expect(outer()).toBe(snapshot);
+    expectObservers(source);
+    expectObservers(inner);
+    const sub = subscribe();
+    expect(values[1]).toBe(snapshot);
+    source.set(3);
+    expect(values.map((v) => v.value)).toEqual([2, 4, 6]);
+    sub.destroy();
+    expectObservers(source);
+    expectObservers(inner);
+  });
+
+  it('releases both queues when a scope ends inside a batch', () => {
+    const scope = createScope();
+    const source = atom(0);
+    const shared = compute(() => source());
+    const values: number[] = [];
+    scope.syncEffect(shared, (v) => values.push(v));
+    scope.effect(shared, (v) => values.push(v));
+    runEffects();
+    batch(() => {
+      source.set(1);
+      source.set(2);
+      scope.destroy();
+    });
+    runEffects();
+    expect(values).toEqual([0, 0]);
+    expectObservers(source);
+    expectObservers(shared);
+  });
+
+  it('preserves order when a callback removes the next observer', () => {
+    const source = atom(0);
+    const shared = compute(() => source());
+    const order: string[] = [];
+    const first = syncEffect(shared, (value) => {
+      if (value === 1) second.destroy();
+      order.push('first');
+    });
+    const second = syncEffect(shared, () => order.push('second'));
+    const third = syncEffect(shared, () => order.push('third'));
+    order.length = 0;
+    source.set(1);
+    source.set(2);
+    expect(order).toEqual(['first', 'third', 'first', 'third']);
+    first.destroy();
+    third.destroy();
+    expectObservers(source);
+    expectObservers(shared);
+  });
+
+  it('revalidates through equal intermediate values after mutation', () => {
+    const source = atom({ value: 1 });
+    const object = compute(() => source());
+    const value = compute(() => object().value);
+    const reader = syncEffect(object, () => {});
+    const history: number[] = [];
+    syncEffect(value, (v) => history.push(v)).destroy();
+    source.mutate((obj) => obj.value++);
+    syncEffect(value, (v) => history.push(v)).destroy();
+    expect(history).toEqual([1, 2]);
+    reader.destroy();
+    expectObservers(source);
+  });
+
+  it('keeps a handled error cached until the source changes', () => {
+    const source = createAtomSubject(0);
+    source.error(new Error('offline'));
+    const view = compute(() => {
+      try {
+        return { result: source() };
+      } catch {
+        return { result: null };
+      }
+    });
+    const snapshot = view();
+    atom(1).set(2);
+    expect(view()).toBe(snapshot);
+    source.next(42);
+    expect(view()).toEqual({ result: 42 });
+  });
+
+  it('detaches old branches without losing the current reader', () => {
+    const left = atom(1);
+    const right = atom(2);
+    const flag = atom(true);
+    const selected = compute(() => (flag() ? left() : right()));
+    const log: number[] = [];
+    const sub = syncEffect(selected, (v) => log.push(v));
+    flag.set(false);
+    left.destroy();
+    right.set(3);
+    sub.destroy();
+    expect(log).toEqual([1, 2, 3]);
+    for (const input of [left, right, flag]) expectObservers(input);
+  });
+
+  it('removes inactive branches when the reader leaves', () => {
+    const left = atom(1);
+    const right = atom(2);
+    const flag = atom(true);
+    const selected = compute(() => (flag() ? left() : right()));
+    syncEffect(selected, () => {}).destroy();
+    flag.set(false);
+    const sub = syncEffect(selected, () => {});
+    expectObservers(left);
+    flag.set(true);
+    sub.destroy();
+    for (const input of [left, right, flag]) expectObservers(input);
+    expect(selected()).toBe(1);
+  });
+
+  it('preserves cold read order across reattachment', () => {
+    const source = atom(0);
+    const x = compute(() => source() + 1);
+    const y = compute(() => source() + 2);
+    x();
+    y();
+    const log: number[] = [];
+    const second = syncEffect(y, (v) => log.push(v));
+    const first = syncEffect(x, (v) => log.push(v));
+    log.length = 0;
+    source.set(1);
+    first.destroy();
+    const again = syncEffect(x, (v) => {
+      if (v === 3) log.push(v);
+    });
+    source.set(2);
+    expect(log).toEqual([2, 3, 3, 4]);
+    again.destroy();
+    second.destroy();
+  });
+
+  it('keeps reentrant writes in the original notification order', () => {
+    const source = atom(0);
+    const value = compute(() => source());
+    const log: string[] = [];
+    const first = syncEffect(value, (v) => {
+      log.push('a' + v);
+      if (v && v < 4) source.set(v + 1);
+    });
+    const second = syncEffect(value, (v) => log.push('b' + v));
+    source.set(1);
+    expect(log).toEqual(['a0', 'b0', 'a1', 'a2', 'a3', 'a4', 'b4']);
+    first.destroy();
+    second.destroy();
+  });
+
+  it('resets detached caches after destruction, even through a refreshed child', () => {
+    for (const mode of ['outer', 'inner', 'active', 'pending']) {
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy: () => source.set(3),
+      });
+      const equal = () => true;
+      const child = compute(() => source(), { equal });
+      const parent = compute(() => child(), { equal });
+      expect(parent()).toBe(1);
+      const sub = mode === 'active' ? syncEffect(child, () => {}) : undefined;
+      if (mode === 'pending') source.set(2);
+      source.destroy();
+      if (mode === 'inner') expect(child()).toBe(3);
+      expect(parent()).toBe(mode === 'pending' ? 1 : 3);
+      sub?.destroy();
+    }
+  });
+
+  it('delivers a queued final value once, respecting equality', () => {
+    for (const final of [2, 3]) {
+      const source = atom(1);
+      const log: number[] = [];
+      const sub = syncEffect(
+        compute(() => source() % 2),
+        (v) => log.push(v),
+      );
+      batch(() => {
+        source.set(final);
+        source.destroy();
+      });
+      expect(log).toEqual(final === 3 ? [1] : [1, 0]);
+      sub.destroy();
+    }
+  });
+
+  it('allows the first observer to destroy a source during notification', () => {
+    const source = atom(0);
+    const log: number[] = [];
+    syncEffect(source, (v) => {
+      if (v) source.destroy();
+    });
+    const sub = syncEffect(source, (v) => log.push(v));
+    source.set(1);
+    expect(log).toEqual([0, 1]);
+    sub.destroy();
+  });
+
+  it('can resubscribe during cascading teardown', () => {
+    const a = atom(1);
+    const b = atom(2);
+    const c = compute(() => a() + b());
+    const log: number[] = [];
+    const scope = createScope();
+    syncEffect(c, () => {}, {
+      onDestroy: () => {
+        scope.syncEffect(c, (v) => log.push(v));
+        scope.syncEffect(c, (v) => log.push(v));
+        second.destroy();
+      },
+    });
+    const second = syncEffect(c, () => {});
+    a.destroy();
+    b.set(3);
+    expect(log).toEqual([3, 3, 4, 4]);
+    scope.destroy();
+    expectObservers(b);
+  });
+
+  it('reports an error from a callback that unsubscribes itself', () => {
+    const source = atom(0);
+    const errors: unknown[] = [];
+    const failure = new Error('expected');
+    const sub = syncEffect(
+      source,
+      (v) => {
+        if (v) {
+          sub.destroy();
+          throw failure;
+        }
+      },
+      { onError: (error) => errors.push(error) },
+    );
+    source.set(1);
+    expect(errors).toEqual([failure]);
+    expectObservers(source);
+  });
+
+  it('attaches and releases a deep, already cached chain', () => {
+    const source = atom(0);
+    let current: Atom<number> = source;
+    for (let i = 0; i < 10_000; i++) {
+      const previous = current;
+      current = compute(() => previous() + 1);
+      current();
+    }
+    atom(0).set(1);
+    expect(current()).toBe(10_000);
+    const sub = syncEffect(current, () => {});
+    expectObservers(source, 1);
+    sub.destroy();
+    expectObservers(source);
+  });
+
+  it('keeps at most the previous branch during repeated replacements', () => {
+    const items = Array.from({ length: 1000 }, (_, i) => atom(i));
+    const active = atom(items[0]);
+    const selected = compute(() => active()());
+    const sub = syncEffect(selected, () => {});
+    for (const item of items) active.set(item);
+    const linked = () =>
+      items.filter((item) => getAtomNode(item).observerRefs?.live);
+    expect(linked().length).toBeLessThanOrEqual(2);
+    const cached = selected[ATOM_SYMBOL].dependencies;
+    expect(cached.length).toBeLessThanOrEqual(3);
+    expect(selected()).toBe(999);
+    sub.destroy();
+    expect(linked()).toHaveLength(0);
+  });
+
+  it('honors a branch read early in a batch on the next pass', () => {
+    const a = atom(0);
+    const x = compute(() => a() + 1);
+    const y = compute(() => a() + 2);
+    const log: number[] = [];
+    const first = syncEffect(x, (v) => log.push(v));
+    const second = syncEffect(y, (v) => log.push(v));
+    batch(() => {
+      a.set(1);
+      y();
+    });
+    log.length = 0;
+    a.set(2);
+    expect(log).toEqual([4, 3]);
+    first.destroy();
+    second.destroy();
+  });
+
+  it('keeps diamond notification order', () => {
+    const a = atom(0);
+    const x = compute(() => a() + 1);
+    const y = compute(() => a() + 2);
+    const z = compute(() => x() + y());
+    const log: number[] = [];
+    const scope = createScope();
+    for (const input of [z, x, y]) scope.syncEffect(input, (v) => log.push(v));
+    log.length = 0;
+    a.set(1);
+    expect(log).toEqual([2, 3, 5]);
+    scope.destroy();
+  });
+
+  it('orders a new branch before siblings not yet read in the pass', () => {
+    const a = atom(0);
+    const x = compute(() => a() + 1);
+    const y = compute(() => a() + 2);
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(a, (v) => {
+      if (v === 1) scope.syncEffect(y, (value) => log.push('y' + value));
+    });
+    scope.syncEffect(x, (value) => log.push('x' + value));
+    a.set(1);
+    a.set(2);
+    expect(log).toEqual(['x1', 'y3', 'x2', 'y4', 'x3']);
+    scope.destroy();
+    expectObservers(a);
+  });
+
+  it('preserves membership at the start of a cascading teardown', () => {
+    const a = atom(0);
+    const b = atom(1);
+    const sum = compute(() => a() + b());
+    const log: Array<number | string> = [];
+    syncEffect(a, () => {}, { onDestroy: () => b.set(5) });
+    syncEffect(sum, (v) => log.push(v), {
+      onDestroy: () => log.push('destroy'),
+    });
+    a.destroy();
+    b.set(6);
+    expect(log).toEqual([1, 5, 'destroy']);
+    expectObservers(b);
+  });
+
+  it('tracks repeated reads as one input through narrow and wide branches', () => {
+    const values = Array.from({ length: 10 }, (_, i) => atom(i + 1));
+    const wide = atom(false);
+    const parts = values.map((input) => compute(input));
+    const total = compute(() => {
+      const count = wide() ? parts.length : 1;
+      let result = 0;
+      for (let i = 0; i < count; i++) result += parts[i]() + parts[i]();
+      return result;
+    });
+    const log: number[] = [];
+    const sub = syncEffect(total, (n) => log.push(n));
+    wide.set(true);
+    wide.set(false);
+    expectObservers(parts[0], 1);
+    expectObservers(parts[9]);
+    values[9].set(11);
+    wide.set(true);
+    values[9].set(12);
+    expect(log).toEqual([2, 110, 2, 112, 114]);
+    sub.destroy();
+    for (const input of [...values, ...parts, wide]) expectObservers(input);
+  });
+});
