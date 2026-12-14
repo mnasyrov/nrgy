@@ -14,7 +14,8 @@
     "start": "node index.mjs"
   },
   "devDependencies": {
-    "tinybench": "6.0.0",
-    "@nrgyjs/core": "file://../packages/core"
+    "@nrgyjs/core": "file://../packages/core",
+    "nrgy-baseline": "npm:@nrgyjs/core@2.0.0",
+    "tinybench": "6.0.0"
   }
 }

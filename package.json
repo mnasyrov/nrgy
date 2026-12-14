@@ -31,7 +31,11 @@
     "preview:new-version": "lerna version --dry-run",
     "new-version": "lerna version",
     "new-publish": "lerna publish from-package",
-    "benchmark": "cd ./benchmarks && npm start"
+    "benchmark": "cd ./benchmarks && npm start",
+    "benchmark:build": "tsdown --filter @nrgyjs/core -l error",
+    "benchmark:compare": "npm run benchmark:build && node benchmarks/compare.mjs",
+    "benchmark:full": "npm run benchmark:build && node benchmarks/compare.mjs --full",
+    "benchmark:memory": "npm run benchmark:build && node --expose-gc benchmarks/memory.mjs"
   },
   "devDependencies": {
     "@arethetypeswrong/core": "0.18.2",
