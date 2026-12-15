@@ -56,7 +56,8 @@ export type ObserverRef = {
   node: ObserverNode;
   source: Source;
   index: number;
-  revision: Revision;
+  // Effects compare the source's public value version in runEffect.
+  revision: Revision | undefined;
   // Position in the reader's inputs. index is the reverse position at source.
   slot: number;
   retired: boolean;
@@ -398,7 +399,7 @@ function createRef(source: Source, node: ObserverNode): ObserverRef {
     node,
     source,
     index: -1,
-    revision: revisionOf(source),
+    revision: node.type === NODE_TYPE_COMPUTED ? revisionOf(source) : undefined,
     slot: -1,
     retired: false,
     order: RUNTIME.nextOrder++,
@@ -636,7 +637,7 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
     if (node.type === NODE_TYPE_COMPUTED) {
       if (node.status !== COMPUTED_STATUS_STALE) {
         destroyComputed(node);
-      } else if (ref.revision.cleared) {
+      } else if (ref.revision?.cleared) {
         // An independent input can be destroyed while a write is queued.
         // Reset this cache but do not cancel pending deliveries.
         clearComputedCache(node);
@@ -780,10 +781,27 @@ function collectObservers(
 
 // Notify all observers of this producer that its value is changed
 function propagateAtomChanges(sourceNode: AtomNode): void {
+  // A linear prefix has no siblings to queue. Switch to breadth-first
+  // traversal at the first fork, before scheduling any effect.
+  let current: BaseSourceNode = sourceNode;
+  while (current.observerRefs?.items.length === 1) {
+    const list = current.observerRefs;
+    const node = list.items[0]!.node;
+    list.lastRead = -1;
+    list.stable = true;
+    if (node.type === NODE_TYPE_EFFECT) {
+      notifyEffect(node);
+      return;
+    }
+    if (node.status === COMPUTED_STATUS_STALE) return;
+    invalidate(node, RUNTIME.epoch);
+    current = node;
+  }
+
   // Reentrant propagation is possible when effects update other atoms while
   // the current notification pass is still running, so each pass needs its own queues.
   const effectQueue: EffectNode<any>[] = [];
-  const propagationQueue: BaseSourceNode[] = [sourceNode];
+  const propagationQueue: BaseSourceNode[] = [current];
 
   // Breadth-first invalidation: traverse through computed nodes to reach effects
   for (let i = 0; i < propagationQueue.length; i++) {
@@ -901,7 +919,8 @@ function needsRefresh(node: ComputedNode<any>): boolean {
 
     const ref = current.dependencies[index++];
     const source = ref.source;
-    if (source.revision === ref.revision && !ref.revision.changedAt) {
+    const change = ref.revision!;
+    if (source.revision === change && !change.changedAt) {
       if ('state' in source) continue;
       if (source.checkedAt !== epoch && !source.observerRefs?.live) {
         if (unaffectedByLastWrite(source, epoch)) {
@@ -929,7 +948,6 @@ function needsRefresh(node: ComputedNode<any>): boolean {
     // A later input may have been destroyed even if an earlier one changed.
     // In that case the old result must not participate in equality checks.
     current.status = COMPUTED_STATUS_STALE;
-    const change = ref.revision;
     const marker = current.revision;
     // For a detached computation inputs are visited in read order. Only
     // the first event in time reached its readers before they detached.

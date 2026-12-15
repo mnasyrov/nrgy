@@ -128,6 +128,38 @@ describe('computed lifetimes', () => {
     expectObservers(shared);
   });
 
+  it.each([
+    true,
+    false,
+  ])('handles a fork appearing and disappearing on a single path (sync = %s)', (sync) => {
+    const input = atom(0);
+    const middle = compute(() => input() + 1);
+    const output = compute(() => middle() * 2);
+    const first: number[] = [];
+    const second: number[] = [];
+    const sub = effect(output, (value) => first.push(value), { sync });
+    runEffects();
+    expect(getAtomNode(output).revision).toBeUndefined();
+    input.set(1);
+    runEffects();
+    const sibling = syncEffect(middle, (value) => {
+      expect(output()).toBe(value * 2);
+      second.push(value);
+    });
+    batch(() => {
+      input.set(2);
+      input.set(3);
+    });
+    runEffects();
+    sibling.destroy();
+    input.set(4);
+    runEffects();
+    sub.destroy();
+    expect(first).toEqual([2, 4, 8, 10]);
+    expect(second).toEqual([2, 4]);
+    for (const node of [input, middle, output]) expectObservers(node);
+  });
+
   it('preserves order when a callback removes the next observer', () => {
     const source = atom(0);
     const shared = compute(() => source());

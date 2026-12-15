@@ -52,11 +52,15 @@ Use pure computations and avoid relying on redundant notifications.
 A computation keeps distinct inputs in read order at the front of its list.
 If the order changes, it swaps the matching edge with the next unread one.
 Only the unread suffix needs pruning. Lookup by source gets a `Map` on
-the ninth edge and releases it when at most four edges remain. The runtime
-marks all pending effects before callbacks run. Reentrant writes use their
-own worklists.
+the ninth edge and releases it when at most four edges remain. Reentrant
+writes use their own worklists.
 
-Readers of one revision share a marker recording when and how it first
+On a path with a single observer per node, a write propagates directly.
+At the first fork, breadth-first traversal marks pending effects before
+any callback runs. Direct effect subscriptions compare value versions
+without allocating input markers.
+
+Computed readers of one revision share a marker recording when and how it first
 changed. For example, a write to one input followed by destruction of
 another clears the computation's own cache. Its readers still see the
 first event, an ordinary write, regardless of subsequent read order.
