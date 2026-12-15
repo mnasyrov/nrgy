@@ -64,7 +64,9 @@ If the last reader of an intermediate computation leaves during a branch
 switch, the runtime saves its input revisions and numeric read positions.
 A weak map associates this metadata with the revision the reader observed.
 No saved path references a producer, its value, or its callbacks. Ordinary
-unsubscription does not create these paths.
+unsubscription does not create these paths. The snapshot follows current
+inputs only. Copying earlier snapshots every time a reader is replaced
+would retain a growing chain of discarded positions.
 
 Within a `batch`, a write to a former input can give an effect an earlier
 position only if a live input schedules it. The runtime compares the first
@@ -73,6 +75,9 @@ The paths share their common suffixes and are traversed iteratively. A single
 former atom written first needs no traversal. A change before the batch
 expires the saved position, even if a detached computation is first read
 after an unrelated write inside the batch.
+
+A subscription created before the first write keeps its initial delivery
+ahead of that write, even if a preceding lazy read enabled batch ordering.
 
 Ordinary batches with no marked writes use the usual queues. For two pending
 effects one comparison suffices. The runtime removes both before resuming

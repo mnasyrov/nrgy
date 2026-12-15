@@ -53,6 +53,43 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
       expect(getAtomNode<unknown>(input).observerRefs?.live ?? 0).toBe(0);
   });
 
+  it('keeps an initial delivery ahead of a later first write after a lazy read', () => {
+    const a = atom(1);
+    const b = atom(1);
+    const gate = atom(true);
+    const inner = compute(a);
+    const previous = compute(inner);
+    const selected = compute(() => (gate() ? previous() : b()));
+    const log: string[] = [];
+    const reader = effect(selected, () => {}, { sync });
+    let next: ReturnType<typeof effect>;
+    const direct = effect(
+      b,
+      (v) => {
+        log.push('direct' + v);
+        if (v === 2) next.destroy();
+      },
+      { sync },
+    );
+    runEffects();
+    gate.set(false);
+    runEffects();
+    a.set(2);
+    runEffects();
+    log.length = 0;
+    batch(() => {
+      expect(inner()).toBe(2);
+      next = effect(b, (v) => log.push('initial' + v), { sync });
+      b.set(2);
+      expect(log).toEqual([]);
+    });
+    runEffects();
+    expect(log).toEqual(['initial2', 'direct2']);
+    reader.destroy();
+    direct.destroy();
+    expect(getAtomNode(b).observerRefs?.live).toBe(0);
+  });
+
   it('expires a detached branch on the first write to any previous input', () => {
     const a = atom(1);
     const b = atom(1);

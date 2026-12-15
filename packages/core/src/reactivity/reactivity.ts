@@ -198,7 +198,8 @@ function rememberInputs(current: ComputedNode<any>, revision: Revision): void {
     input.marked = true;
     inputs.push({ revision: input, order: ref.order });
   }
-  includePrevious(current, inputs);
+  // Copy the current edges only. Copying each reader's earlier branches
+  // would keep an unbounded chain of position markers as readers rotate.
   history.set(revision, inputs);
 }
 
@@ -430,7 +431,10 @@ export class Runtime {
       // Initial deliveries follow all readers of the preceding write.
       queue.push({ node, epoch, path: INITIAL });
     } else if ('state' in source) {
-      if (epoch === this.batchStart + 1) node.scheduler?.schedule(node);
+      // A lazy read can enable ordering before the first write. Do not
+      // bypass a subscription already waiting for its initial delivery.
+      if (epoch === this.batchStart + 1 && !queue.length)
+        node.scheduler?.schedule(node);
       else queue.push({ node, epoch, path: DIRECT });
     } else {
       const previous = source.previousOrder;
