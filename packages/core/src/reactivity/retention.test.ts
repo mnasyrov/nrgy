@@ -69,6 +69,37 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
 });
 
 describe('computed lifetimes', () => {
+  it('reactivates a previous input in the same slot before teardown', () => {
+    const enabled = atom(true);
+    const source = atom(1);
+    const selected = compute(() => (enabled() ? source() : 0));
+    const seen: Array<number | string> = [];
+    const sub = syncEffect(selected, (v) => seen.push(v), {
+      onDestroy: () => seen.push('destroy'),
+    });
+    enabled.set(false);
+    enabled.set(true);
+    source.destroy();
+    expect(seen).toEqual([1, 0, 1, 'destroy']);
+    expectObservers(source);
+    expectObservers(enabled);
+    expectObservers(selected);
+    sub.destroy();
+  });
+
+  it('keeps unchanged inputs in the mask when a reader detaches', () => {
+    const a = atom(1);
+    const b = atom(2);
+    const sum = compute(() => a() + b());
+    const sub = syncEffect(sum, () => {});
+    a.set(3);
+    sub.destroy();
+    b.set(4);
+    expect(sum()).toBe(7);
+    expectObservers(a);
+    expectObservers(b);
+  });
+
   it('keeps one edge per sibling on an unchanged dependency', () => {
     const a = atom(0);
     const b = atom(1);
@@ -934,6 +965,40 @@ describe('computed lifetimes', () => {
     root.set(5);
     expect(result()).toBe(47);
     expectObservers(root);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('skips a cancelled sibling in a sparse queue (sync = %s)', (sync) => {
+    const input = atom(0);
+    const shared = compute(input);
+    const child = compute(shared);
+    const seen: number[] = [];
+    const ids = Array.from({ length: 24 }, (_, i) => i);
+    const last = effect(child, () => seen.push(-1), { sync });
+    const readers = ids.map((id) =>
+      effect(
+        shared,
+        (v) => {
+          if (id === 0 && v === 1) readers[18].destroy();
+          seen.push(id);
+        },
+        { sync },
+      ),
+    );
+    runEffects();
+    readers[5].destroy();
+    const expected = [...ids.filter((id) => id !== 5 && id !== 18), -1];
+    for (const value of [1, 2]) {
+      seen.length = 0;
+      input.set(value);
+      runEffects();
+      expect(seen).toEqual(expected);
+    }
+    last.destroy();
+    for (const reader of readers) reader.destroy();
+    for (const node of [input, shared, child]) expectObservers(node);
   });
 
   it('keeps a separate branch reader in breadth-first order across nested writes', () => {

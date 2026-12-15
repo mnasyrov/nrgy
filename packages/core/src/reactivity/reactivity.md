@@ -91,17 +91,23 @@ before scheduling the direct one. A nested write from the direct callback
 cannot enqueue the derived effect twice, and unsubscribing can still cancel
 the pending delivery.
 
-Other forks use breadth-first traversal. Inside a `batch`, direct readers of
-the written atom can go straight to the batch queue or a paused scheduler.
-For computed readers, the traversal finishes first so that all affected
-revision positions are known. Direct effects compare value versions without
-allocating input markers.
+Other forks use breadth-first traversal. A list with one reader can skip the
+scan while keeping its place in the queue. Outside a batch, the runtime
+marks pending effects as it encounters them and schedules them only after
+traversal. An earlier callback can still cancel a pending sibling.
 
-A computed reader checks the expected input slot before searching for a
-matching source. For a selector and two alternatives only the third slot
-remains to check after the first two. If the unread suffix contains just
-one still attached input from the previous branch with an unchanged
-revision, the runtime only needs to include it in the dependency mask.
+Inside a `batch`, direct readers of the written atom can go straight to the
+batch queue or a paused scheduler. For computed readers, the traversal
+finishes first so that all affected revision positions are known. Direct
+effects compare value versions without allocating input markers.
+
+Both getters check the expected input slot first. A match reactivates the
+edge and contributes to the dependency mask on every pass. Consecutive
+reads of the same input need no further lookup.
+Only a new revision changes the reader's position in the source list.
+For a selector and two alternatives only the third slot remains to check
+after the first two. If only one input is unread, its flag tells whether
+the computation just left that branch or had already left it earlier.
 
 For up to 32 slots, insertion sort restores order and updates moved indices
 in one pass. Larger lists use a general sort and a separate index pass.
