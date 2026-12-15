@@ -362,3 +362,43 @@ describe('batch order across a repeated switch', () => {
       expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
   });
 });
+
+describe('ordering shared batch paths', () => {
+  it.each([
+    1, 40, 1200,
+  ])('keeps sibling positions and cancellation at depth %s', (depth) => {
+    const a = atom(1);
+    const b = atom(1);
+    const selected = atom(true);
+    const old = compute(a);
+    let common = compute(() => (selected() ? old() : b()));
+    for (let i = 1; i < depth; i++) common = compute(common);
+    const x = compute(common);
+    const y = compute(common);
+    const seen: string[] = [];
+    const one = syncEffect(x, (v) => seen.push('x' + v));
+    const two = syncEffect(y, (v) => seen.push('y' + v));
+    const three = syncEffect(x, (v) => seen.push('z' + v));
+    const direct = syncEffect(b, (v) => {
+      seen.push('b' + v);
+      if (v === 2) two.destroy();
+    });
+    selected.set(false);
+    seen.length = 0;
+    batch(() => {
+      a.set(2);
+      b.set(2);
+    });
+    expect(seen).toEqual(['x2', 'z2', 'y2', 'b2']);
+    seen.length = 0;
+    batch(() => {
+      a.set(3);
+      b.set(3);
+    });
+    expect(seen).toEqual(['b3', 'x3', 'z3']);
+    one.destroy();
+    two.destroy();
+    three.destroy();
+    direct.destroy();
+  });
+});

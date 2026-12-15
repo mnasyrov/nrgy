@@ -67,7 +67,7 @@ the saved positions.
 When a switch marks an intermediate computation, the last reader to leave
 saves its input revisions and numeric read positions. That reader can be a
 temporary subscription which remains active after the switch.
-A weak map associates this metadata with the revision the reader observed.
+The snapshot belongs to the revision that the reader observed.
 No saved path references a producer, its value, or its callbacks. Unmarked
 computations skip this step. The snapshot follows current
 inputs only. Copying earlier snapshots every time a reader is replaced
@@ -78,7 +78,10 @@ and its read order. This prevents the next batch from reusing that position.
 Within a `batch`, a write to a former input can give an effect an earlier
 position only if a live input schedules it. The runtime compares the first
 write, then the distance from that write, then read order at the first fork.
-The paths share their common suffixes and are traversed iteratively. A single
+The runtime ranks inputs before readers on an explicit stack. Effects reached
+by one write share the best known paths to their common inputs. The runtime
+discards this table before another write can change the graph, even inside
+the same batch. Paths share their prefixes. A single
 former atom written first needs no traversal. A change before the batch
 expires the saved position, even if a detached computation is first read
 after an unrelated write inside the batch.
