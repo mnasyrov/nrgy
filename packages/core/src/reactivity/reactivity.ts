@@ -200,8 +200,28 @@ function rememberInputs(current: ComputedNode<any>, revision: Revision): void {
     input.marked = true;
     inputs.push({ revision: input, order: ref.order });
   }
-  // Copy the current edges only. Copying each reader's earlier branches
-  // would keep an unbounded chain of position markers as readers rotate.
+  // The write disconnecting this reader can also have consumed a former
+  // position of its own. Keep the earliest event, never the former path.
+  // Copying old paths here would retain an unbounded chain of snapshots.
+  if (current.previousOrder) {
+    const former: OrderEdge[] = [];
+    includePrevious(current, former);
+    let first = Infinity;
+    let position = 0;
+    for (const { revision: marker, order } of former) {
+      const time = firstChange(marker, order);
+      if (time < first) {
+        first = time;
+        position = order;
+      }
+    }
+    if (first !== Infinity) {
+      inputs.push({
+        revision: { changedAt: first, marked: false },
+        order: position,
+      });
+    }
+  }
   history.set(revision, inputs);
 }
 
@@ -230,26 +250,31 @@ function rememberActive(
 // The first write consumes the former position. An earlier mutation on
 // any input invalidates it even if a different input changes in this batch.
 function expired(revision: Revision, start: number, readOrder = 0): boolean {
-  if (revision.cleared || (revision.changedAt && revision.changedAt <= start))
-    return true;
+  return firstChange(revision, readOrder) <= start;
+}
+
+function firstChange(revision: Revision, readOrder: number): number {
+  if (revision.cleared) return -Infinity;
+  let first = revision.changedAt || Infinity;
   const inputs = history.get(revision);
-  if (!inputs) return false;
+  if (!inputs) return first;
   const pending = new Set(inputs);
   for (const { revision: input } of pending) {
+    if (input.cleared) return -Infinity;
     // A former path could already have changed before this reader
     // joined the shared computation. That change cannot consume its slot.
     if (
-      input.cleared ||
-      (input.changedAt &&
-        input.changedAt <= start &&
-        (input.changedBeforeRead === undefined ||
-          input.changedBeforeRead > readOrder))
-    )
-      return true;
+      input.changedAt &&
+      input.changedAt < first &&
+      (input.changedBeforeRead === undefined ||
+        input.changedBeforeRead > readOrder)
+    ) {
+      first = input.changedAt;
+    }
     const parents = history.get(input);
     if (parents) for (const parent of parents) pending.add(parent);
   }
-  return false;
+  return first;
 }
 
 // Sharing the suffix keeps storage linear even for deep chains.

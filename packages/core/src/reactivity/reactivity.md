@@ -71,7 +71,9 @@ A weak map associates this metadata with the revision the reader observed.
 No saved path references a producer, its value, or its callbacks. Unmarked
 computations skip this step. The snapshot follows current
 inputs only. Copying earlier snapshots every time a reader is replaced
-would retain a growing chain of discarded positions.
+would retain a growing chain of discarded positions. When a write already
+consumed a former position, the snapshot keeps just the first change time
+and its read order. This prevents the next batch from reusing that position.
 
 Within a `batch`, a write to a former input can give an effect an earlier
 position only if a live input schedules it. The runtime compares the first

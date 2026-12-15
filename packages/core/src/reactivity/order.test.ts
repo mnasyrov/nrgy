@@ -325,4 +325,40 @@ describe('batch order across a repeated switch', () => {
     second.destroy();
     expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
   });
+
+  it.each([
+    false,
+    true,
+  ])('does not reuse a consumed nested position (batched = %s)', (batched) => {
+    const gate = atom(1);
+    const current = atom(2);
+    const branch = atom(4);
+    const inner = compute(gate);
+    const middle = compute(
+      () => branch() + (branch() % 2 ? inner() : current()),
+    );
+    const selected = compute(
+      () => gate() + (gate() % 2 ? middle() : current()),
+    );
+    const log: string[] = [];
+    const direct = syncEffect(current, (value) => {
+      log.push('direct' + value);
+      if (value === 83) reader.destroy();
+    });
+    const reader = syncEffect(selected, (value) => log.push('reader' + value));
+    branch.set(7);
+    branch.set(18);
+    if (batched) batch(() => gate.set(16));
+    else gate.set(16);
+    log.length = 0;
+    batch(() => {
+      branch.set(72);
+      current.set(83);
+    });
+    expect(log).toEqual(['direct83']);
+    reader.destroy();
+    direct.destroy();
+    for (const input of [gate, current, branch, inner, middle, selected])
+      expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
+  });
 });
