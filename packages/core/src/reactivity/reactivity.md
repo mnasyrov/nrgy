@@ -42,6 +42,10 @@ recognize the invalidated revision on demand, even across nested caches.
 Reading a computed atom outside a tracked context
 does not register a permanent observer.
 
+A subscription binds `destroy` to the effect node. The function works when
+extracted from the handle. Destroying the effect clears its source and
+callbacks even when the caller keeps the function.
+
 The runtime clears removed slots immediately, compacts sparse lists in
 notification order, and preserves pending deliveries across source teardown.
 For compatibility with 2.0, a live computation can receive one last

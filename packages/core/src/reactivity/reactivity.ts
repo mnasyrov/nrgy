@@ -1792,8 +1792,14 @@ export const effect: EffectFn = function <T>(
 // Keep the handle outside the closure that captures callback for waitChanges.
 function createSubscription(node: EffectNode<any>) {
   return {
-    destroy: () => destroyEffect(node),
+    destroy: destroySubscription.bind(node),
   };
+}
+
+// Bind just the receiver. An extracted destroy function needs no closure
+// environment or bound argument array and can be called without its handle.
+function destroySubscription(this: EffectNode<any>): void {
+  destroyEffect(this);
 }
 
 /**

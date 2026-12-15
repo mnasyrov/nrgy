@@ -957,6 +957,21 @@ describe('computed lifetimes', () => {
     expectObservers(inner);
   });
 
+  it('allows calling an extracted destroy function with any receiver', () => {
+    const input = atom(1);
+    const output = compute(() => input() * 2);
+    const log: number[] = [];
+    const { destroy } = syncEffect(output, (v) => log.push(v), {
+      onDestroy: () => log.push(-1),
+    });
+    destroy.call({});
+    destroy();
+    input.set(2);
+    expect(log).toEqual([2, -1]);
+    expectObservers(input);
+    expectObservers(output);
+  });
+
   it('does not skip a dependency that recovered from an error', () => {
     let failed = true;
     const child = compute(() => {
