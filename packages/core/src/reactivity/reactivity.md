@@ -60,20 +60,25 @@ references to the inputs or callbacks. Returning to the same revision restores
 its position. A new revision gets a new position. The last unsubscribe clears
 the saved positions.
 
-A revision shared by several readers records the first pending sibling's
-queue position as a number. When a later write schedules a former reader of
-that revision, its saved read order places it relative to the siblings.
-Ordinary batches without a change to a marked revision use the usual queues.
-For two pending effects a single comparison suffices. The runtime pops both
-entries before resuming the schedulers.
+If the last reader of an intermediate computation leaves during a branch
+switch, the runtime saves its input revisions and numeric read positions.
+A weak map associates this metadata with the revision the reader observed.
+No saved path references a producer, its value, or its callbacks. Ordinary
+unsubscription does not create these paths.
 
-Inside a `batch`, a write to a removed input can give a direct effect on the
-computation an earlier position if a live input also schedules it. The runtime
-orders pending effects before resuming the schedulers. Writing only to a
-removed input leaves the computation alone. With older branches or detached
-intermediate computations, delivery order can differ from 2.0.0, which kept
-obsolete paths until the next write. Avoid depending on those paths to run
-one effect before another.
+Within a `batch`, a write to a former input can give an effect an earlier
+position only if a live input schedules it. The runtime compares the first
+write, then the distance from that write, then read order at the first fork.
+The paths share their common suffixes and are traversed iteratively. A single
+former atom written first needs no traversal. A change before the batch
+expires the saved position, even if a detached computation is first read
+after an unrelated write inside the batch.
+
+Ordinary batches with no marked writes use the usual queues. For two pending
+effects one comparison suffices. The runtime removes both before resuming
+the schedulers. A write exclusively to a removed path does not schedule a
+reader. Older branches and repeated changes to a shared graph can still
+differ from 2.0.0, which kept obsolete links until the next write.
 
 A computation keeps distinct inputs in read order at the front of its list.
 If the order changes, it swaps the matching edge with the next unread one.
