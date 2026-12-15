@@ -547,4 +547,189 @@ describe('computed lifetimes', () => {
     for (const handle of handles) handle.destroy();
     expectObservers(input);
   });
+
+  it('invalidates a detached parent through the previous active branch', () => {
+    const flag = atom(true);
+    const a = atom(1);
+    const b = atom(2);
+    const child = compute(() => ({ value: flag() ? a() : b() }));
+    const parent = compute(() => child());
+    const reader = syncEffect(child, () => {});
+    flag.set(false);
+    const old = parent();
+    a.set(3);
+    expect(child()).not.toBe(old);
+    expect(parent()).toBe(child());
+    const observed: unknown[] = [];
+    const sub = syncEffect(parent, (value) => observed.push(value));
+    expect(observed[0]).toBe(child());
+    sub.destroy();
+    reader.destroy();
+    for (const input of [flag, a, b, child]) expectObservers(input);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('resets a different destroyed input while a delivery is pending (nested = %s)', (nested) => {
+    const a = atom(1);
+    const b = atom(2);
+    const input = nested ? compute(() => b()) : b;
+    const c = compute(() => a() + input(), { equal: () => true });
+    const log: number[] = [];
+    const sub = syncEffect(c, (value) => log.push(value));
+    batch(() => {
+      a.set(2);
+      b.destroy();
+    });
+    expect(log).toEqual([3, 4]);
+    expect(c()).toBe(4);
+    sub.destroy();
+    expectObservers(a);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('does not reset an earlier child revision (early read = %s)', (early) => {
+    const a = atom(1);
+    const b = atom(2);
+    const child = compute(() => a() + b());
+    const parent = compute(() => child(), { equal: () => true });
+    expect(parent()).toBe(3);
+    a.set(2);
+    expect(child()).toBe(4);
+    b.destroy();
+    if (early) expect(child()).toBe(4);
+    expect(parent()).toBe(3);
+  });
+
+  it('keeps the reset marker across an intervening normal recomputation', () => {
+    const a = atom(1);
+    const b = atom(2);
+    const c = atom(3);
+    const child = compute(() => a() + b() + c());
+    const parent = compute(() => child(), { equal: () => true });
+    expect(parent()).toBe(6);
+    a.destroy();
+    expect(child()).toBe(6);
+    b.set(5);
+    expect(child()).toBe(9);
+    c.destroy();
+    expect(child()).toBe(9);
+    expect(parent()).toBe(9);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('preserves a handled error across an unrelated write (read first = %s)', (readFirst) => {
+    const child = createAtomSubject(1);
+    child.error(new Error('offline'));
+    const parent = compute(() => {
+      try {
+        return { value: child() };
+      } catch {
+        return { value: null };
+      }
+    });
+    const cached = parent();
+    if (readFirst) expect(child).toThrow('offline');
+    atom(0).set(1);
+    if (!readFirst) expect(child).toThrow('offline');
+    expect(parent()).toBe(cached);
+    child.next(2);
+    expect(parent()).toEqual({ value: 2 });
+  });
+
+  it('keeps write storage out of the observer graph when an input is replaced', () => {
+    const initial = atom({ id: 1 });
+    const selected = atom(initial);
+    const value = compute(() => selected()().id);
+    const sub = syncEffect(value, () => {});
+    selected.set(atom({ id: 2 }));
+    expect(value()).toBe(2);
+    expect(getAtomNode(initial)).not.toHaveProperty('value');
+    expect(getAtomNode(initial)).not.toHaveProperty('onDestroy');
+    expect(getAtomNode(initial)).not.toHaveProperty('equal');
+    sub.destroy();
+    expectObservers(initial);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('deduplicates reordered and replaced inputs across map thresholds (active = %s)', (active) => {
+    const sources = Array.from({ length: 20 }, (_, i) => atom(i));
+    const indices = atom([0]);
+    const total = compute(() =>
+      indices().reduce((sum, i) => sum + sources[i](), 0),
+    );
+    let latest: number | undefined;
+    const handle = active
+      ? syncEffect(total, (v) => {
+          latest = v;
+        })
+      : undefined;
+    for (const order of [
+      [1, 5, 3, 7, 9, 0, 1, 2, 4, 6, 8, 10],
+      [10, 2, 8, 3, 5, 2, 7, 6, 1, 0, 4],
+      [8, 9, 8, 9],
+      [12, 12],
+      [1, 9, 12, 17, 3, 11, 4, 6, 8, 19, 2, 5],
+    ]) {
+      indices.set(order);
+      sources[order[0]].update((v) => v + 1);
+      const expected = order.reduce((sum, i) => sum + sources[i](), 0);
+      if (active) expect(latest).toBe(expected);
+      expect(total()).toBe(expected);
+      const refs = total[ATOM_SYMBOL].dependencies;
+      expect(
+        new Set(refs.map((ref: { source: unknown }) => ref.source)).size,
+      ).toBe(refs.length);
+      for (let i = 0; i < refs.length; i++) expect(refs[i].slot).toBe(i);
+    }
+    handle?.destroy();
+    for (const source of [...sources, indices]) expectObservers(source);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('distinguishes a cache reset from the preceding write (observed = %s)', (observed) => {
+    for (const readFirst of [false, true]) {
+      for (const resetFirst of [false, true]) {
+        const a = atom(1);
+        const b = atom(2);
+        const child = compute(() => b() + a());
+        const parent = compute(() => child(), { equal: () => true });
+        expect(parent()).toBe(3);
+        const sub = observed ? syncEffect(child, () => {}) : undefined;
+        batch(() => {
+          if (resetFirst) b.destroy();
+          a.set(2);
+          sub?.destroy();
+          if (!resetFirst) b.destroy();
+          a.set(3);
+        });
+        if (readFirst) expect(child()).toBe(5);
+        expect(parent()).toBe(resetFirst ? 5 : 3);
+        expectObservers(a);
+      }
+    }
+  });
+
+  it('detects a second teardown after detaching during a batch', () => {
+    const a = atom(1);
+    const b = atom(2);
+    const child = compute(() => a() + b(), { equal: () => true });
+    const sub = syncEffect(child, () => {});
+    batch(() => {
+      a.set(2);
+      sub.destroy();
+      b.destroy();
+    });
+    expect(child()).toBe(4);
+    expectObservers(a);
+  });
 });

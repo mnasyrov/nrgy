@@ -16,8 +16,10 @@ MVC/MVVM, and adjacent integrations, rely on this runtime.
 
 The internal architecture is built from several layers:
 
-1. Source nodes (`AtomNode`) store current value, version, equality strategy,
-   and observer references.
+1. A source node (`AtomNode`) stores state, version and graph links. The
+   atom and its `withUpdates` clones share storage for the value, comparator
+   and teardown callback. An edge to a previous input alone cannot retain
+   this storage.
 2. Computed nodes (`ComputedNode`) evaluate lazily and track dependencies
    through `RUNTIME.activeObserver`.
 3. Effect nodes (`EffectNode`) subscribe to sources and are scheduled through
@@ -47,23 +49,31 @@ invalidation from a plain atom in the previous branch. These links are
 discarded on a subsequent branch switch or after the last unsubscribe.
 Use pure computations and avoid relying on redundant notifications.
 
-Active computations stamp each input once per evaluation. If every input
-was read, recomputation can skip pruning. The observer list keeps its
-ordering metadata separate from the array of links. Repeated reads in
-the same order reuse their positions. Reentrant writes use their own
-worklists, and all pending effects are marked before callbacks run.
+A computation keeps distinct inputs in read order at the front of its list.
+If the order changes, it swaps the matching edge with the next unread one.
+Only the unread suffix needs pruning. Lookup by source gets a `Map` on
+the ninth edge and releases it when at most four edges remain. The runtime
+marks all pending effects before callbacks run. Reentrant writes use their
+own worklists.
+
+Readers of one revision share a marker recording when and how it first
+changed. For example, a write to one input followed by destruction of
+another clears the computation's own cache. Its readers still see the
+first event, an ordinary write, regardless of subsequent read order.
+No change log or list of detached readers is needed.
 
 A detached computation combines the bits of its direct and transitive
-inputs into a 32-bit mask. If there was exactly one write and its bit is
+inputs into a 32-bit mask, including any previous branch still able to
+invalidate an active child. If there was exactly one write and its bit is
 absent, the cached value is still valid. Collisions and multiple writes
 require exact version checks. Validation walks the graph iteratively,
 without retaining a path after it returns. Source teardown requires
 checking all inputs to avoid applying an equality function to a cleared
 value. A successful read after an error rebuilds the mask.
 
-A repeated read first checks the next position in the input list. A change
-of order falls back to lookup by source. For a short unordered observer
-list, insertion sort also compacts gaps and updates the reverse indices.
+Removing a link from a short packed observer list shifts the remaining
+entries and updates their reverse indices immediately. Longer lists
+release the slot immediately and defer compaction.
 
 ## Public API Description
 

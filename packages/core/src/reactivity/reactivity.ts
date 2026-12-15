@@ -56,13 +56,18 @@ export type ObserverRef = {
   node: ObserverNode;
   source: Source;
   index: number;
-  version: number;
-  seen: number;
+  revision: Revision;
+  // Position in the reader's inputs. index is the reverse position at source.
+  slot: number;
   retired: boolean;
   order: number;
 };
 
-type Source = AtomNode<any> | ComputedNode<any>;
+// Readers share a marker only for the revision they actually observed.
+// A lazy parent can skip many resets without a log of prior revisions.
+type Revision = { changedAt: number; cleared: boolean };
+
+type Source = AtomNode | ComputedNode<any>;
 type Observers = {
   items: (ObserverRef | undefined)[];
   live: number;
@@ -79,14 +84,21 @@ export type BaseSourceNode = {
   observerRefs: Observers | undefined;
   inputMask: number;
   version: number;
+  revision: Revision | undefined;
 };
 
 /** @internal */
-export type AtomNode<T> = BaseSourceNode & {
+export type AtomNode = BaseSourceNode & {
+  state: AtomState;
+};
+
+// Cached edges need only graph metadata. A previous input must not keep an
+// abandoned source's value, comparator or teardown closure alive.
+type AtomStorage<T> = {
+  node: AtomNode;
+  value: T;
   equal: ValueEqualityFn<T> | undefined;
   onDestroy: (() => void) | undefined;
-  state: AtomState;
-  value: T;
 };
 
 /** @internal */
@@ -111,7 +123,6 @@ export type ComputedNode<T> = BaseSourceNode & {
   reads: number;
   bySource: Map<Source, ObserverRef> | undefined;
   checkedAt: number;
-  revision: number;
   equal: ValueEqualityFn<T> | undefined;
   value: any;
   valueState:
@@ -326,7 +337,7 @@ function restoreOrder(list: Observers): void {
       item.index = i;
       items[i] = item;
     }
-    items.length = write;
+    if (items.length !== write) items.length = write;
   } else {
     items.sort((a, b) => a!.order - b!.order);
     items.length = list.live;
@@ -343,6 +354,15 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
 
   if (ref.index === list.items.length - 1) {
     list.items.pop();
+  } else if (list.items.length <= 8 && list.live === list.items.length) {
+    // Short lists change often. Keep them packed and maintain read order.
+    for (let i = ref.index; i + 1 < list.items.length; i++) {
+      const next = list.items[i + 1]!;
+      list.items[i] = next;
+      next.index = i;
+    }
+    list.items.pop();
+    list.stable = false;
   } else {
     list.items[ref.index] = undefined;
   }
@@ -368,8 +388,8 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
 
 // A computation may return a mutated object with the same identity.
 // Its dependents still need to re-read it, even if its effects are silent.
-function revisionOf(source: Source): number {
-  return 'revision' in source ? source.revision : source.version;
+function revisionOf(source: Source): Revision {
+  return (source.revision ??= { changedAt: 0, cleared: false });
 }
 
 function createRef(source: Source, node: ObserverNode): ObserverRef {
@@ -378,8 +398,8 @@ function createRef(source: Source, node: ObserverNode): ObserverRef {
     node,
     source,
     index: -1,
-    version: revisionOf(source),
-    seen: 0,
+    revision: revisionOf(source),
+    slot: -1,
     retired: false,
     order: RUNTIME.nextOrder++,
   };
@@ -392,7 +412,7 @@ function recordRead(ref: ObserverRef): void {
   const index = ref.index;
   if (list) {
     // A contiguous prefix already has the right relative order.
-    if (list.stable && index === list.lastRead + 1) {
+    if (index === list.lastRead + 1 && list.stable) {
       list.lastRead = index;
       return;
     }
@@ -417,45 +437,60 @@ function findInput(observer: ComputedNode<any>, source: Source) {
   return undefined;
 }
 
-function addInput(observer: ComputedNode<any>, source: Source) {
+// The prefix [0, reads) holds this evaluation's distinct inputs in read
+// order. A repeated read already in the prefix needs no further tracking.
+// Swap a displaced edge into the unread suffix to keep lookup indexed.
+function reorderInput(
+  observer: ComputedNode<any>,
+  source: Source,
+  next: ObserverRef | undefined,
+) {
   const inputs = observer.dependencies;
-  const ref = createRef(source, observer);
-  ref.seen = observer.revision;
-  observer.reads++;
-  if (!inputs.length) {
-    observer.dependencies = [ref];
+  const pos = observer.reads;
+  if (pos > 0 && inputs[pos - 1].source === source) return undefined;
+  let ref = findInput(observer, source);
+  if (ref) {
+    if (ref.slot < pos) return undefined;
+    const displaced = inputs[pos];
+    inputs[ref.slot] = displaced;
+    displaced.slot = ref.slot;
+    inputs[pos] = ref;
   } else {
-    // Linear lookup avoids allocating a Map for common two-input branches.
-    if (inputs.length === 4 && !observer.bySource) {
+    ref = createRef(source, observer);
+    // Avoid creating a map for small graphs that switch inputs frequently.
+    if (inputs.length === 8 && !observer.bySource) {
       observer.bySource = new Map();
       for (const input of inputs) observer.bySource.set(input.source, input);
     }
     observer.bySource?.set(source, ref);
-    inputs.push(ref);
+    if (!inputs.length) {
+      observer.dependencies = [ref];
+    } else if (next) {
+      next.slot = inputs.length;
+      inputs.push(next);
+      inputs[pos] = ref;
+    } else {
+      inputs.push(ref);
+    }
+    if (observer.observerRefs?.live) connect(ref);
   }
-  if (observer.observerRefs?.live) connect(ref);
+  ref.slot = pos;
+  return ref;
 }
 
 function appendObserverToNode(source: Source, observer: ObserverNode): void {
   if (observer.type === NODE_TYPE_COMPUTED) {
+    const next = observer.dependencies[observer.reads];
+    const ref =
+      next?.source === source ? next : reorderInput(observer, source, next);
+    if (!ref) return;
+    observer.reads++;
     observer.inputMask |= source.inputMask;
-    const inputs = observer.dependencies;
-    // A stable read sequence already identifies the next edge, even on wide inputs.
-    const next = inputs[observer.reads];
-    const ref = next?.source === source ? next : findInput(observer, source);
-    if (ref) {
-      if (ref.seen === observer.revision) return;
-      ref.seen = observer.revision;
-      observer.reads++;
-      if (ref.retired) ref.retired = false;
-      const revision = revisionOf(source);
-      if (ref.version !== revision) {
-        ref.version = revision;
-        recordRead(ref);
-      }
-      return;
+    if (ref.retired) ref.retired = false;
+    if (ref.revision !== source.revision) {
+      ref.revision = revisionOf(source);
+      recordRead(ref);
     }
-    addInput(observer, source);
   } else if (!observer.isDestroyed) {
     if (observer.ref) {
       recordRead(observer.ref);
@@ -512,8 +547,8 @@ export function isAtom<T>(value: unknown): value is Atom<T> {
  *
  * Returns `AtomNode` from the given Atom.
  */
-export function getAtomNode<T>(value: Atom<T>): AtomNode<T> {
-  return (value as any)[ATOM_SYMBOL] as AtomNode<T>;
+export function getAtomNode<T>(value: Atom<T>): Source {
+  return (value as any)[ATOM_SYMBOL] as Source;
 }
 
 /**
@@ -531,32 +566,37 @@ export const atom: AtomFn = function <T>(
   options?: AtomOptions<T>,
 ): SourceAtom<T> {
   const id = RUNTIME.nextId++;
-  const node: AtomNode<T> = {
-    equal: options?.equal,
+  const node: AtomNode = {
     id,
     inputMask: 1 << (id & 31),
     label: options?.label,
     observerRefs: undefined,
-    onDestroy: options?.onDestroy,
+    revision: undefined,
     state: ATOM_STATE_ALIVE,
-    value: initialValue,
     version: 0,
   };
 
-  return createSourceAtom<T>(node);
+  return createSourceAtom({
+    node,
+    value: initialValue,
+    equal: options?.equal,
+    onDestroy: options?.onDestroy,
+  });
 };
 
-function createSourceAtom<T>(node: AtomNode<T>): SourceAtom<T> {
-  const source = (() => getAtomValue(node)) as SourceAtom<T>;
+function createSourceAtom<T>(storage: AtomStorage<T>): SourceAtom<T> {
+  const node = storage.node;
+  const source = (() => getAtomValue(storage)) as SourceAtom<T>;
   source[ATOM_SYMBOL] = node;
-  source.destroy = () => destroyAtom(node);
-  source.set = (value: T) => setAtomValue(node, value);
-  source.update = (updater: (value: T) => T) => updateAtomValue(node, updater);
+  source.destroy = () => destroyAtom(storage);
+  source.set = (value: T) => setAtomValue(storage, value);
+  source.update = (updater: (value: T) => T) =>
+    updateAtomValue(storage, updater);
   source.mutate = (mutator: (value: T) => void) =>
-    mutateAtomValue(node, mutator);
+    mutateAtomValue(storage, mutator);
 
   source.withUpdates = (updates: any) => {
-    const clone = createSourceAtom(node);
+    const clone = createSourceAtom(storage);
 
     const actions: any = {};
     for (const key in updates) {
@@ -590,11 +630,17 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
     }
   }
   for (let i = 0; i < list.items.length; i++) {
-    const node = list.items[i]?.node;
-    if (!node) continue;
+    const ref = list.items[i];
+    if (!ref) continue;
+    const node = ref.node;
     if (node.type === NODE_TYPE_COMPUTED) {
-      // Preserve the comparator's previous value until the pending read.
-      if (node.status !== COMPUTED_STATUS_STALE) destroyComputed(node);
+      if (node.status !== COMPUTED_STATUS_STALE) {
+        destroyComputed(node);
+      } else if (ref.revision.cleared) {
+        // An independent input can be destroyed while a write is queued.
+        // Reset this cache but do not cancel pending deliveries.
+        clearComputedCache(node);
+      }
     } else {
       node.ref = undefined;
       // An already queued final value must still be delivered.
@@ -606,75 +652,89 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
   list.live = 0;
 }
 
-// A pending write and a source teardown have different equality semantics.
-// Match the exact version of a destroyed atom, but remember the most recent
-// cache reset across any number of intermediate recomputations.
-const destroyedVersions = new WeakMap<AtomNode<any>, number>();
-const clearedAt = new WeakMap<ComputedNode<any>, number>();
 let lastDestruction = 0;
 
 /** @internal */
-function destroyAtom<T>(node: AtomNode<T>): void {
+function destroyAtom<T>(storage: AtomStorage<T>): void {
+  const node = storage.node;
   if (node.state !== ATOM_STATE_ALIVE) {
     return;
   }
-  destroyedVersions.set(node, node.version);
   node.state = ATOM_STATE_PREDESTROY;
   RUNTIME.changedMask = -1;
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
   lastDestruction = RUNTIME.epoch;
+  if (node.revision) {
+    node.revision.changedAt = lastDestruction;
+    node.revision.cleared = true;
+    node.revision = undefined;
+  }
 
   destroyObserverRefs(node);
-  node.onDestroy?.();
+  storage.onDestroy?.();
   node.state = ATOM_STATE_DESTROYED;
 }
 
-function getAtomValue<T>(node: AtomNode<T>): T {
+function getAtomValue<T>(storage: AtomStorage<T>): T {
+  const node = storage.node;
   if (node.state === ATOM_STATE_ALIVE && RUNTIME.activeObserver) {
     appendObserverToNode(node, RUNTIME.activeObserver);
   }
 
-  return node.value;
+  return storage.value;
 }
 
-function setAtomValue<T>(node: AtomNode<T>, newValue: T | undefined): void {
+function setAtomValue<T>(
+  storage: AtomStorage<T>,
+  newValue: T | undefined,
+): void {
+  const node = storage.node;
   if (node.state === ATOM_STATE_ALIVE && RUNTIME.activeObserver) {
     throw new AtomUpdateError(getSourceAtomNodeLabel(node));
   }
 
   if (node.state !== ATOM_STATE_DESTROYED) {
-    const equal = node.equal ?? defaultEquals;
-    const isChanged = !equal(node.value, newValue!);
+    const equal = storage.equal ?? defaultEquals;
+    const isChanged = !equal(storage.value, newValue!);
     if (isChanged) {
-      node.value = newValue!;
+      storage.value = newValue!;
       commitAtomValue(node);
     }
   }
 }
 
 function mutateAtomValue<T>(
-  node: AtomNode<T>,
+  storage: AtomStorage<T>,
   mutator: (value: T) => void,
 ): void {
+  const node = storage.node;
   if (node.state === ATOM_STATE_ALIVE && RUNTIME.activeObserver) {
     throw new AtomUpdateError(getSourceAtomNodeLabel(node));
   }
 
   if (node.state !== ATOM_STATE_DESTROYED) {
-    mutator(node.value);
+    mutator(storage.value);
     commitAtomValue(node);
   }
 }
 
-function updateAtomValue<T>(node: AtomNode<T>, updater: (value: T) => T): void {
-  const nextValue = updater(node.value);
-  setAtomValue(node, nextValue);
+function updateAtomValue<T>(
+  storage: AtomStorage<T>,
+  updater: (value: T) => T,
+): void {
+  const nextValue = updater(storage.value);
+  setAtomValue(storage, nextValue);
 }
 
-function commitAtomValue<T>(node: AtomNode<T>): void {
+function commitAtomValue(node: AtomNode): void {
   RUNTIME.changedMask = node.inputMask;
   node.version = nextSafeInteger(node.version);
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
+
+  if (node.revision) {
+    node.revision.changedAt = RUNTIME.epoch;
+    node.revision = undefined;
+  }
 
   if (
     node.state !== ATOM_STATE_ALIVE ||
@@ -708,7 +768,7 @@ function collectObservers(
 
     if (node.type === NODE_TYPE_COMPUTED) {
       if (node.status !== COMPUTED_STATUS_STALE) {
-        node.status = COMPUTED_STATUS_STALE;
+        invalidate(node, RUNTIME.epoch);
         // Enqueue a computed node to propagate further to its own dependents
         propagationQueue.push(node);
       }
@@ -719,7 +779,7 @@ function collectObservers(
 }
 
 // Notify all observers of this producer that its value is changed
-function propagateAtomChanges(sourceNode: AtomNode<any>): void {
+function propagateAtomChanges(sourceNode: AtomNode): void {
   // Reentrant propagation is possible when effects update other atoms while
   // the current notification pass is still running, so each pass needs its own queues.
   const effectQueue: EffectNode<any>[] = [];
@@ -754,7 +814,7 @@ export const compute: ComputeFn = function <T>(
   const node: ComputedNode<T> = {
     checkedAt: RUNTIME.epoch,
     inputMask: 0,
-    revision: 0,
+    revision: undefined,
     computation,
     dependencies: NO_INPUTS,
     reads: 0,
@@ -780,15 +840,22 @@ function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
   return computed;
 }
 
+// A write invalidates downstream readers once. A later reset can still
+// clear this node's cache, but must not clear those earlier readers.
+function invalidate(node: ComputedNode<any>, epoch: number): void {
+  node.status = COMPUTED_STATUS_STALE;
+  if (node.revision) node.revision.changedAt = epoch;
+}
+
 function clearComputedCache(node: ComputedNode<any>): void {
-  clearedAt.set(node, RUNTIME.epoch);
   node.value = undefined;
   node.valueState = COMPUTED_VALUE_UNSET;
 }
 
 /** @internal */
 export function destroyComputed<T>(node: ComputedNode<T>): void {
-  node.status = COMPUTED_STATUS_STALE;
+  invalidate(node, RUNTIME.epoch);
+  if (node.revision) node.revision.cleared = true;
   clearComputedCache(node);
 
   // onDestroy may immediately resubscribe to this same computation.
@@ -818,10 +885,7 @@ const resumeAt: number[] = [];
 
 function needsRefresh(node: ComputedNode<any>): boolean {
   const epoch = RUNTIME.epoch;
-  if (unaffectedByLastWrite(node, epoch)) {
-    node.checkedAt = epoch;
-    return false;
-  }
+
   const checkResets = node.checkedAt < lastDestruction;
   let current = node;
   let index = 0;
@@ -837,20 +901,16 @@ function needsRefresh(node: ComputedNode<any>): boolean {
 
     const ref = current.dependencies[index++];
     const source = ref.source;
-    if ('state' in source) {
-      if (source.version === ref.version && source.state === ATOM_STATE_ALIVE) {
-        continue;
-      }
-    } else if (
-      source.revision === ref.version &&
-      source.status === COMPUTED_STATUS_STABLE
-    ) {
+    if (source.revision === ref.revision && !ref.revision.changedAt) {
+      if ('state' in source) continue;
       if (source.checkedAt !== epoch && !source.observerRefs?.live) {
         if (unaffectedByLastWrite(source, epoch)) {
           source.checkedAt = epoch;
           continue;
         }
-        resumeAt[validationPath.length] = index - 1;
+        // Ordinary changes return early. After teardown the parent also
+        // needs to inspect the child's revision marker on the way back.
+        resumeAt[validationPath.length] = checkResets ? index - 1 : index;
         validationPath.push(current);
         current = source;
         index = 0;
@@ -858,40 +918,53 @@ function needsRefresh(node: ComputedNode<any>): boolean {
       continue;
     }
 
-    current.status = COMPUTED_STATUS_STALE;
     if (!checkResets) {
+      invalidate(current, epoch);
       while (validationPath.length) {
-        validationPath.pop()!.status = COMPUTED_STATUS_STALE;
+        invalidate(validationPath.pop()!, epoch);
       }
       return true;
     }
 
     // A later input may have been destroyed even if an earlier one changed.
     // In that case the old result must not participate in equality checks.
-    if (
-      'state' in source
-        ? destroyedVersions.get(source) === ref.version
-        : (clearedAt.get(source) ?? 0) > current.checkedAt
-    ) {
-      clearComputedCache(current);
+    current.status = COMPUTED_STATUS_STALE;
+    const change = ref.revision;
+    const marker = current.revision;
+    // For a detached computation inputs are visited in read order. Only
+    // the first event in time reached its readers before they detached.
+    if (marker && (!marker.changedAt || change.changedAt < marker.changedAt)) {
+      marker.changedAt = change.changedAt;
+      marker.cleared = change.cleared;
     }
+    if (change.cleared) clearComputedCache(current);
   }
 }
 
 function getComputedValue<T>(node: ComputedNode<T>): T {
-  if (node.status === COMPUTED_STATUS_COMPUTING) {
-    // Computation results in a cyclic read of itself.
-    throw new Error('Detected cycle in computations');
-  }
-
   if (
-    node.status === COMPUTED_STATUS_STALE ||
-    node.valueState === COMPUTED_VALUE_ERROR ||
-    (node.checkedAt !== RUNTIME.epoch &&
-      !node.observerRefs?.live &&
-      needsRefresh(node))
+    node.status !== COMPUTED_STATUS_STABLE ||
+    node.valueState === COMPUTED_VALUE_ERROR
   ) {
+    if (node.status === COMPUTED_STATUS_COMPUTING) {
+      throw new Error('Detected cycle in computations');
+    }
+    // A pending update can lose its last observer before another input
+    // is destroyed. Check whether the cached value may still be compared.
+    if (
+      node.checkedAt < lastDestruction &&
+      node.valueState === COMPUTED_VALUE_SET &&
+      !node.observerRefs?.live
+    ) {
+      needsRefresh(node);
+    }
     recomputeValue(node);
+  } else if (node.checkedAt !== RUNTIME.epoch && !node.observerRefs?.live) {
+    if (unaffectedByLastWrite(node, RUNTIME.epoch)) {
+      node.checkedAt = RUNTIME.epoch;
+    } else if (needsRefresh(node)) {
+      recomputeValue(node);
+    }
   }
 
   if (RUNTIME.activeObserver) {
@@ -910,9 +983,16 @@ function recomputeValue<T>(node: ComputedNode<T>): boolean {
   const prevObserver = RUNTIME.activeObserver;
   RUNTIME.activeObserver = node;
 
+  const retry =
+    node.valueState === COMPUTED_VALUE_ERROR &&
+    node.status === COMPUTED_STATUS_STABLE &&
+    (node.checkedAt === RUNTIME.epoch ||
+      !!node.observerRefs?.live ||
+      !needsRefresh(node));
   node.status = COMPUTED_STATUS_COMPUTING;
-  node.revision = nextSafeInteger(node.revision);
-  // Stamp each distinct input on first read. Stable graphs need no scans.
+  const previousRevision = node.revision;
+  node.revision = undefined;
+  // Rebuild the read prefix. Stable graphs never need pruning.
   node.reads = 0;
   node.inputMask = 0;
 
@@ -935,6 +1015,9 @@ function recomputeValue<T>(node: ComputedNode<T>): boolean {
     node.status = COMPUTED_STATUS_STABLE;
     // Errors can be retried even without a write to a tracked input.
     node.inputMask = -1;
+    if (retry && Object.is(node.value, err)) {
+      node.revision = previousRevision;
+    }
     node.value = err;
     node.valueState = COMPUTED_VALUE_ERROR;
     node.version = nextSafeInteger(node.version);
@@ -955,34 +1038,35 @@ function pruneDependencies(node: ComputedNode<any>): void {
   const inputs = node.dependencies;
   let switched = false;
   if (node.observerRefs?.live) {
-    for (const ref of inputs) {
-      if (ref.seen !== node.revision && !ref.retired) {
+    for (let i = node.reads; i < inputs.length; i++) {
+      if (!inputs[i].retired) {
         switched = true;
         break;
       }
     }
   }
-
-  let write = 0;
-  for (const ref of inputs) {
-    if (ref.seen !== node.revision) {
-      if (
-        ref.index >= 0 &&
-        'state' in ref.source &&
-        ref.version === ref.source.version &&
-        (!switched || !ref.retired)
-      ) {
-        ref.retired = true;
-      } else {
-        if (ref.index >= 0) disconnect(ref);
-        node.bySource?.delete(ref.source);
-        continue;
-      }
+  let write = node.reads;
+  for (let i = write; i < inputs.length; i++) {
+    const ref = inputs[i];
+    if (
+      ref.index >= 0 &&
+      'state' in ref.source &&
+      ref.revision === ref.source.revision &&
+      (!switched || !ref.retired)
+    ) {
+      ref.retired = true;
+      // A retired atom may still invalidate an active child of a lazy parent.
+      node.inputMask |= ref.source.inputMask;
+      ref.slot = write;
+      inputs[write++] = ref;
+    } else {
+      if (ref.index >= 0) disconnect(ref);
+      node.bySource?.delete(ref.source);
     }
-    inputs[write++] = ref;
   }
-  if (write < inputs.length) inputs.length = write;
-  if (write <= 2) node.bySource = undefined;
+  if (write + 1 === inputs.length) inputs.pop();
+  else if (write < inputs.length) inputs.length = write;
+  if (write <= 4) node.bySource = undefined;
 }
 
 //
