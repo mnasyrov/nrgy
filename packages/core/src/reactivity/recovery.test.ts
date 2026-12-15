@@ -120,6 +120,42 @@ describe('recovery after failed reads', () => {
     expectReleased(a, b, ok, offset);
   });
 
+  it('preserves recovery order after retries at different points of a cycle', () => {
+    const ok = atom(true);
+    const x = atom(0);
+    const y = atom(0);
+    const z = atom(0);
+    const a: Atom<number> = compute(() => x() + b());
+    const b: Atom<number> = compute(() => y() + c());
+    const c: Atom<number> = compute(() => z() + (ok() ? 2 : a()));
+    const log: string[] = [];
+    const first = syncEffect(b, (v) => log.push('b' + v), {
+      onError: () => log.push('b!'),
+    });
+    ok.set(false);
+    const second = syncEffect(a, (v) => log.push('a' + v), {
+      onError: () => log.push('a!'),
+    });
+    const cycle = [a, b, c];
+    for (let i = 0; i < 100; i++) {
+      expect(cycle[i % 3]).toThrow('Detected cycle in computations');
+      const graph = new Set(cycle.map(getAtomNode));
+      for (const node of graph) {
+        if ('dependencies' in node) {
+          for (const ref of node.dependencies) graph.add(ref.source);
+        }
+      }
+      // Three computations, four atoms and at most one temporary copy
+      // per computation. Previous retries must not add another layer.
+      expect(graph.size).toBeLessThanOrEqual(10);
+    }
+    ok.set(true);
+    expect(log).toEqual(['b2', 'b!', 'a!', 'b2', 'a2']);
+    first.destroy();
+    second.destroy();
+    expectReleased(a, b, c, x, y, z, ok);
+  });
+
   it('releases every edge on unsubscribe while the cycle is still failing', () => {
     const ok = atom(false);
     const a: Atom<number> = compute(() => b());

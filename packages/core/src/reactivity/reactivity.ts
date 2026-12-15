@@ -1334,39 +1334,70 @@ function refreshDetached(node: ComputedNode<any>): boolean {
   return needsRefresh(node);
 }
 
+// A temporary recovery link forwards invalidation only. It never performs a
+// user computation and is dropped when the reader resumes its ordinary path.
+const recoveryLink = () => undefined;
+
 // Retrying an observed error from the other end of a cycle can reverse
 // the failed path. Keep the current acyclic inputs until a write makes the
 // computation stale. Only nested retries need this check.
 function preserveFailedPath(node: ComputedNode<any>): boolean {
   const reader = RUNTIME.activeObserver;
-  if (reader?.type !== NODE_TYPE_COMPUTED || !node.observerRefs?.live)
+  if (reader?.type !== NODE_TYPE_COMPUTED || !node.observerRefs?.live) {
     return false;
+  }
+
+  // Following an existing edge cannot close a new cycle. Walk the path
+  // once on the missing edge, not once per failed node on a long chain.
+  if (findInput(reader, node)) return false;
 
   const pending = new Set([node]);
-  const inputs = new Set<AtomNode>();
+  let hasInputs = false;
   let closes = false;
   for (const current of pending) {
     for (const { source, retired } of current.dependencies) {
       if (retired) continue;
       if ('state' in source) {
-        if (source.state === ATOM_STATE_ALIVE) inputs.add(source);
+        if (source.state === ATOM_STATE_ALIVE) hasInputs = true;
       } else if (source.status === COMPUTED_STATUS_COMPUTING) {
         closes = true;
-      } else pending.add(source);
+      } else if (source.computation !== recoveryLink) pending.add(source);
     }
   }
   // If only the previous path has a live input, let that path retry
   // normally so the new reader can subscribe to it in dependency order.
-  if (!closes || (!reader.reads && inputs.size)) return false;
+  if (!closes || (!reader.reads && hasInputs)) return false;
 
-  // Both sides may have independent inputs. Observe these atoms directly
-  // until recovery, without installing a back edge to a computation.
-  for (const source of inputs) {
-    const pos = reader.reads;
-    const next = reader.dependencies[pos];
-    if (next?.source === source) readInput(source, reader, next, pos);
-    else if (!pos || reader.dependencies[pos - 1].source !== source)
-      registerInput(source, reader, next, pos);
+  // Keep the distance from each live input to the failed reader. Flattening
+  // the path would move it ahead of shorter paths in breadth-first delivery.
+  // Local copies share only atom metadata, never the old callback or value.
+  if (hasInputs) {
+    const copies = new Map<ComputedNode<any>, ComputedNode<any>>();
+    for (const current of pending) {
+      const copy = getAtomNode(compute(recoveryLink)) as ComputedNode<any>;
+      copy.status = COMPUTED_STATUS_STABLE;
+      copy.valueState = COMPUTED_VALUE_SET;
+      copy.inputMask = -1;
+      copies.set(current, copy);
+    }
+    for (const [current, copy] of copies) {
+      for (const { source, retired } of current.dependencies) {
+        if (retired) continue;
+        const input =
+          'state' in source
+            ? source.state === ATOM_STATE_ALIVE
+              ? source
+              : undefined
+            : copies.get(source);
+        if (input) registerInput(input, copy, undefined, copy.reads);
+      }
+    }
+    registerInput(
+      copies.get(node)!,
+      reader,
+      reader.dependencies[reader.reads],
+      reader.reads,
+    );
   }
   return true;
 }

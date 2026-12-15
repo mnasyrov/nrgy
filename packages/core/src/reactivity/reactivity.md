@@ -136,9 +136,12 @@ A detached parent can then validate its cache on the next epoch.
 
 Retrying from another node in a temporary cycle can disconnect a reader
 from the input that resolves the cycle. The runtime checks active failed
-paths during nested retries. It can reuse the existing error and observe
-independent source atoms directly, so a write can restore delivery without
-a permanent cycle of observer links.
+paths during nested retries. It can reuse the existing error
+and forward invalidation from independent inputs over temporary links.
+These links preserve the distance from each input, so a shorter path
+still delivers first. They contain no user callbacks or cached results.
+Each retry skips links from earlier attempts, and the next successful
+read removes them.
 
 A detached computation combines the bits of its direct and transitive
 inputs into a 32-bit mask, including any previous branch still able to
