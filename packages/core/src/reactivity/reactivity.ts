@@ -70,7 +70,7 @@ type Revision = {
   changedAt: number;
   cleared: boolean;
   // Only a revision with removed readers can need a slot in a later batch.
-  batchSlot?: number;
+  batchSlot: number | undefined;
 };
 
 // Most branch switches remove just one input.
@@ -261,14 +261,22 @@ export class Runtime {
   queueBatchEffect(node: EffectNode<any>): void {
     let epoch = this.epoch;
     const source = node.ref?.source;
-    // A direct reader of the first write precedes every derived reader.
-    if (epoch === this.batchStart + 1 && source && 'state' in source) {
-      node.scheduler?.schedule(node);
+    const queue = this.batchQueue;
+    if (!source) {
+      // Initial deliveries follow the readers of the preceding write.
+      queue.push({ node, epoch, slot: Infinity, order: 0 });
       return;
     }
+    if ('state' in source) {
+      // Direct readers of the first write precede every derived reader.
+      if (epoch === this.batchStart + 1) node.scheduler?.schedule(node);
+      else queue.push({ node, epoch, slot: queue.length, order: 0 });
+      return;
+    }
+
     let order = 0;
     let earlier: Revision | undefined;
-    const previous = source && 'dependencies' in source && source.previousOrder;
+    const previous = source.previousOrder;
     if (previous instanceof Map) {
       for (const [revision, position] of previous) {
         const changed = revision.changedAt;
@@ -288,15 +296,12 @@ export class Runtime {
     }
     // Readers of the same input share a slot. A former reader can be
     // scheduled by a later write, yet precede an active sibling in that slot.
-    let slot = this.batchQueue.length;
+    let slot = queue.length;
     if (earlier) {
       const anchor = earlier.batchSlot ?? -1;
       slot = anchor >= 0 ? anchor : Number.MAX_SAFE_INTEGER;
       this.batchReordered = true;
-    } else if (!source) {
-      // Initial deliveries follow the readers of the preceding write.
-      slot = Infinity;
-    } else if ('dependencies' in source) {
+    } else {
       for (const ref of source.dependencies) {
         const revision = ref.revision!;
         if (revision.changedAt === epoch && revision.batchSlot !== undefined) {
@@ -307,28 +312,33 @@ export class Runtime {
         }
       }
     }
-    this.batchQueue.push({ node, epoch, order, slot });
+    queue.push({ node, epoch, slot, order });
   }
 
   private flushBatch(): void {
     this.orderingBatch = false;
-    if (this.batchReordered) {
-      const queue = this.batchQueue;
-      if (queue.length === 2) {
-        const [a, b] = queue;
-        if (compareBatchEntries(a, b) > 0) {
-          queue[0] = b;
-          queue[1] = a;
-        }
-      } else if (queue.length > 2) {
-        queue.sort(compareBatchEntries);
+    const queue = this.batchQueue;
+    const reorder = this.batchReordered;
+    this.batchReordered = false;
+
+    // A direct effect and its derived sibling often trade places. Pop both
+    // entries to release the nodes and reuse the short array on the next batch.
+    if (queue.length === 2) {
+      let second = queue.pop()!;
+      let first = queue.pop()!;
+      if (reorder && compareBatchEntries(first, second) > 0) {
+        const tmp = first;
+        first = second;
+        second = tmp;
       }
-      this.batchReordered = false;
+      first.node.scheduler?.schedule(first.node);
+      second.node.scheduler?.schedule(second.node);
+    } else if (queue.length) {
+      // Both schedulers stay paused until the entire queue has been drained.
+      if (reorder && queue.length > 1) queue.sort(compareBatchEntries);
+      for (const { node } of queue) node.scheduler?.schedule(node);
+      queue.length = 0;
     }
-    // Both schedulers are still paused. Finish enqueuing before nested
-    // callbacks can open a new batch.
-    for (const { node } of this.batchQueue) node.scheduler?.schedule(node);
-    this.batchQueue.length = 0;
   }
 
   runEffects(): void {
@@ -497,7 +507,11 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
 // A computation may return a mutated object with the same identity.
 // Its dependents still need to re-read it, even if its effects are silent.
 function revisionOf(source: Source): Revision {
-  return (source.revision ??= { changedAt: 0, cleared: false });
+  return (source.revision ??= {
+    changedAt: 0,
+    cleared: false,
+    batchSlot: undefined,
+  });
 }
 
 function createRef(source: Source, node: ObserverNode): ObserverRef {
@@ -549,9 +563,14 @@ function reorderInput(
   const inputs = observer.dependencies;
   const pos = observer.reads;
   if (pos > 0 && inputs[pos - 1].source === source) return undefined;
-  // The preceding and next slots have already been ruled out.
-  let ref =
-    pos === 1 && inputs.length <= 2 ? undefined : findInput(observer, source);
+  // For a selector and two alternatives, only the last slot remains
+  // unchecked after the expected slot and the preceding read.
+  let ref: ObserverRef | undefined;
+  if (pos === 1 && inputs.length <= 3) {
+    if (inputs[2]?.source === source) ref = inputs[2];
+  } else {
+    ref = findInput(observer, source);
+  }
   if (ref) {
     if (ref.slot < pos) return undefined;
     const displaced = inputs[pos];
@@ -877,7 +896,7 @@ function commitAtomValue(node: AtomNode): void {
 function collectObservers(
   observerRefs: Observers,
   propagationQueue: Observers[],
-  effectQueue: EffectNode<any>[],
+  effectQueue: EffectNode<any>[] | undefined,
 ): void {
   if (observerRefs.unordered) restoreOrder(observerRefs);
   observerRefs.lastRead = -1;
@@ -939,22 +958,57 @@ function invalidateJoinedBranches(
   return join;
 }
 
+// One direct effect and one effect behind a computation need no worklists.
+// The direct effect runs first in breadth-first order, but its callback may
+// write again or cancel the derived effect. Mark the latter before scheduling.
+function notifyMixedPair(list: Observers): boolean {
+  const first = list.items[0]!.node;
+  const second = list.items[1]!.node;
+  const direct = first.type === NODE_TYPE_EFFECT ? first : second;
+  const branch = first.type === NODE_TYPE_COMPUTED ? first : second;
+  if (direct.type !== NODE_TYPE_EFFECT || branch.type !== NODE_TYPE_COMPUTED) {
+    return false;
+  }
+  const readers = branch.observerRefs;
+  if (readers?.items.length !== 1) return false;
+  const derived = readers.items[0]!.node;
+  if (derived.type !== NODE_TYPE_EFFECT) return false;
+
+  if (list.unordered) restoreOrder(list);
+  list.lastRead = -1;
+  if (branch.status !== COMPUTED_STATUS_STALE) {
+    invalidate(branch, RUNTIME.epoch);
+    readers.lastRead = -1;
+    if (!derived.dirty && !derived.isDestroyed) {
+      derived.dirty = true;
+      notifyEffect(direct);
+      scheduleEffect(derived);
+      return true;
+    }
+  }
+  notifyEffect(direct);
+  return true;
+}
+
 // Notify all observers of this producer that its value is changed
 function propagateAtomChanges(sourceNode: AtomNode): void {
   // Avoid queues while propagation has only one path to effects.
   let list = sourceNode.observerRefs;
   while (list) {
     if (list.items.length !== 1) {
-      const join =
-        list.items.length === 2 && list.live === 2
-          ? invalidateJoinedBranches(list)
-          : undefined;
-      if (!join) {
-        propagateBranches(list);
-        return;
+      if (list.items.length === 2 && list.live === 2) {
+        const join = invalidateJoinedBranches(list);
+        if (join) {
+          list = join.observerRefs;
+          continue;
+        }
+        if (notifyMixedPair(list)) return;
       }
-      list = join.observerRefs;
-      continue;
+      propagateBranches(
+        list,
+        RUNTIME.batchLock > 0 && list === sourceNode.observerRefs,
+      );
+      return;
     }
     const node: ObserverNode = list.items[0]!.node;
     list.lastRead = -1;
@@ -968,12 +1022,18 @@ function propagateAtomChanges(sourceNode: AtomNode): void {
   }
 }
 
-function propagateBranches(first: Observers): void {
+function propagateBranches(first: Observers, batchRoot: boolean): void {
   // Reentrant propagation is possible when effects update other atoms while
   // the current notification pass is still running, so each pass needs its own queues.
   const effectQueue: EffectNode<any>[] = [];
   const propagationQueue: Observers[] = [];
-  collectObservers(first, propagationQueue, effectQueue);
+  // At the written atom all direct readers precede derived ones. The
+  // paused schedulers can buffer them while the rest of the graph is marked.
+  collectObservers(
+    first,
+    propagationQueue,
+    batchRoot ? undefined : effectQueue,
+  );
 
   // Breadth-first invalidation: traverse through computed nodes to reach effects
   for (let i = 0; i < propagationQueue.length; i++) {
@@ -981,7 +1041,7 @@ function propagateBranches(first: Observers): void {
   }
 
   // A later branch can enable batch ordering midway through the traversal.
-  // Route the whole wave together to preserve the order of direct siblings.
+  // Keep derived siblings together until all marked revisions are known.
   if (RUNTIME.orderingBatch) {
     for (const effect of effectQueue) RUNTIME.queueBatchEffect(effect);
     return;
@@ -1240,6 +1300,20 @@ function recomputeValue<T>(node: ComputedNode<T>): boolean {
 // and computed inputs (which could introduce a cycle) must be released.
 function pruneDependencies(node: ComputedNode<any>): void {
   const inputs = node.dependencies;
+  // A write to the selected atom can leave just the previous branch
+  // untouched. It still contributes to invalidation of lazy parents.
+  if (node.reads + 1 === inputs.length) {
+    const last = inputs[node.reads];
+    if (
+      last.retired &&
+      last.index >= 0 &&
+      last.revision === last.source.revision
+    ) {
+      node.inputMask |= last.source.inputMask;
+      return;
+    }
+  }
+
   let switched = false;
   if (node.observerRefs?.live) {
     for (let i = node.reads; i < inputs.length; i++) {
@@ -1353,9 +1427,7 @@ export const effect: EffectFn = function <T>(
     type: NODE_TYPE_EFFECT,
   };
 
-  if (RUNTIME.orderingBatch) {
-    RUNTIME.queueBatchEffect(node);
-  } else scheduler.schedule(node);
+  scheduleEffect(node);
 
   return createSubscription(node);
 };
@@ -1405,7 +1477,11 @@ export function notifyEffect<T>(
   node.dirty = true;
 
   if (queue) queue.push(node);
-  else if (RUNTIME.orderingBatch) RUNTIME.queueBatchEffect(node);
+  else scheduleEffect(node);
+}
+
+function scheduleEffect(node: EffectNode<any>): void {
+  if (RUNTIME.orderingBatch) RUNTIME.queueBatchEffect(node);
   else node.scheduler?.schedule(node);
 }
 

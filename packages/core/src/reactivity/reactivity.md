@@ -64,6 +64,8 @@ A revision shared by several readers records the first pending sibling's
 queue position as a number. When a later write schedules a former reader of
 that revision, its saved read order places it relative to the siblings.
 Ordinary batches without a change to a marked revision use the usual queues.
+For two pending effects a single comparison suffices. The runtime pops both
+entries before resuming the schedulers.
 
 Inside a `batch`, a write to a removed input can give a direct effect on the
 computation an earlier position if a live input also schedules it. The runtime
@@ -82,13 +84,25 @@ writes use their own worklists.
 A change follows a chain of single observers directly. It can also pass
 through two computed branches if their only reader is the same computation.
 The runtime marks both branches and their join stale before continuing.
-An extra reader, a pending branch or a different join requires breadth-first
-traversal of the observer lists. Each pass marks all pending effects before
-running callbacks. Direct effects compare value versions without allocating
-input markers.
+
+A direct effect and a computation with a single effect can share a source
+without requiring temporary worklists. The runtime marks the derived effect
+before scheduling the direct one. A nested write from the direct callback
+cannot enqueue the derived effect twice, and unsubscribing can still cancel
+the pending delivery.
+
+Other forks use breadth-first traversal. Inside a `batch`, direct readers of
+the written atom can go straight to the batch queue or a paused scheduler.
+For computed readers, the traversal finishes first so that all affected
+revision positions are known. Direct effects compare value versions without
+allocating input markers.
 
 A computed reader checks the expected input slot before searching for a
-matching source. On a two-input branch, checking both slots is sufficient.
+matching source. For a selector and two alternatives only the third slot
+remains to check after the first two. If the unread suffix contains just
+one still attached input from the previous branch with an unchanged
+revision, the runtime only needs to include it in the dependency mask.
+
 For up to 32 slots, insertion sort restores order and updates moved indices
 in one pass. Larger lists use a general sort and a separate index pass.
 

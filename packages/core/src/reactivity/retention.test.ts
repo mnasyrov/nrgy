@@ -669,6 +669,75 @@ describe('computed lifetimes', () => {
     for (const input of [reverse, source, left, right]) expectObservers(input);
   });
 
+  it('marks a derived effect before a direct reader writes and subscribes again', () => {
+    const source = atom(0);
+    const doubled = compute(() => 2 * source());
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(doubled, (v) => log.push('derived' + v));
+    scope.syncEffect(source, (v) => {
+      log.push('direct' + v);
+      if (v === 1) {
+        source.set(2);
+        scope.syncEffect(source, (n) => log.push('new' + n));
+      }
+    });
+    log.length = 0;
+
+    source.set(1);
+    expect(log).toEqual(['direct1', 'direct2', 'new2', 'derived4']);
+    scope.destroy();
+    expectObservers(source);
+    expectObservers(doubled);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('allows a direct reader to cancel a pending derived effect (sync = %s)', (sync) => {
+    const source = atom(0);
+    const derived = compute(source);
+    const log: number[] = [];
+    const direct = syncEffect(source, (v) => {
+      if (v === 2) reader.destroy();
+    });
+    const reader = effect(derived, (v) => log.push(v), { sync });
+    runEffects();
+    batch(() => {
+      source.set(1);
+      source.set(2);
+      expect(log).toEqual([0]);
+    });
+    runEffects();
+    expect(log).toEqual([0]);
+    expectObservers(derived);
+    expectObservers(source, 1);
+    direct.destroy();
+    expectObservers(source);
+  });
+
+  it('reuses the previous input when a selector switches back during a batch', () => {
+    const flag = atom(true);
+    const left = atom(1);
+    const right = atom(2);
+    const selected = compute(() => (flag() ? left() : right()));
+    const log: number[] = [];
+    const sub = syncEffect(selected, (v) => log.push(v));
+    flag.set(false);
+    right.set(3);
+    batch(() => {
+      flag.set(true);
+      expect(selected()).toBe(1);
+      left.set(4);
+      right.set(5);
+    });
+    expect(log).toEqual([1, 2, 3, 4]);
+    expectObservers(left, 1);
+    expectObservers(right);
+    sub.destroy();
+    for (const input of [flag, left, right, selected]) expectObservers(input);
+  });
+
   it('keeps diamond notification order', () => {
     const a = atom(0);
     const x = compute(() => a() + 1);
