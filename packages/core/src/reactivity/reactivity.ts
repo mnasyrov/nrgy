@@ -944,8 +944,11 @@ function takeObservers(
   list.live = 0;
 }
 
-function destroyObserverRefs(sourceNode: BaseSourceNode): void {
+function destroyObserverRefs(
+  sourceNode: BaseSourceNode,
+): { error: unknown } | undefined {
   if (!sourceNode.observerRefs) return;
+  let failure;
   const pending: ObserverRef[] = [];
   takeObservers(sourceNode, pending);
   while (pending.length) {
@@ -963,9 +966,16 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
     } else {
       node.ref = undefined;
       // An already queued final value must still be delivered.
-      if (!node.dirty) destroyEffect(node);
+      if (node.dirty) continue;
+      try {
+        destroyEffect(node);
+      } catch (error) {
+        // A failing onDestroy must not leave siblings attached to other inputs.
+        failure ??= { error };
+      }
     }
   }
+  return failure;
 }
 
 let lastDestruction = 0;
@@ -993,9 +1003,14 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
     node.revision = undefined;
   }
 
-  destroyObserverRefs(node);
-  storage.onDestroy?.();
+  let failure = destroyObserverRefs(node);
+  try {
+    storage.onDestroy?.();
+  } catch (error) {
+    failure ??= { error };
+  }
   node.state = ATOM_STATE_DESTROYED;
+  if (failure) throw failure.error;
 }
 
 function getAtomValue<T>(storage: AtomStorage<T>): T {

@@ -166,7 +166,7 @@ When a packed list has at most 16 observers, removing a link shifts later
 entries and updates their reverse indices immediately. Longer lists
 release the slot immediately and defer compaction.
 
-## Errors during delivery
+## Errors during delivery and teardown
 
 When an effect's `onError` throws, the runtime finishes scheduling pending
 siblings. At the end of a `batch` it resumes all three queues. An explicit
@@ -178,6 +178,12 @@ unless the caller flushes them explicitly.
 If synchronous registration throws before returning a subscription, the
 runtime disconnects that effect and runs its teardown. An exception from
 teardown cannot replace the registration error.
+
+If an effect's `onDestroy` throws during `atom.destroy()`, the runtime
+finishes the cascade and calls the atom's own `onDestroy`. This callback
+can still write a final value. The runtime then marks the atom as destroyed
+and rethrows the first exception. Further writes and repeated calls to
+`destroy()` leave the atom unchanged.
 
 ## Public API Description
 

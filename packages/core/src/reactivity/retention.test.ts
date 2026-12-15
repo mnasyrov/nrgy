@@ -355,6 +355,43 @@ describe('computed lifetimes', () => {
     sub.destroy();
   });
 
+  it.each([
+    'effect',
+    'atom',
+    'both',
+  ])('completes source teardown when onDestroy throws in %s', (failure) => {
+    const log: Array<string | number> = [];
+    const a: SourceAtom<number> = atom(1, {
+      onDestroy: () => {
+        log.push('atom');
+        a.set(3);
+        if (failure !== 'effect') throw new Error('atom error');
+      },
+    });
+    const b = atom(1);
+    const first = compute(a);
+    const sum = compute(() => a() + b());
+    syncEffect(first, () => {}, {
+      onDestroy: () => {
+        log.push('first');
+        if (failure !== 'atom') throw new Error('effect error');
+      },
+    });
+    syncEffect(sum, (value) => log.push(value), {
+      onDestroy: () => log.push('sibling'),
+    });
+
+    expect(() => a.destroy()).toThrow(
+      failure === 'atom' ? 'atom error' : 'effect error',
+    );
+    a.destroy();
+    a.set(4);
+    b.set(5);
+    expect(a()).toBe(3);
+    expect(log).toEqual([2, 'first', 'sibling', 'atom']);
+    for (const input of [a, b, first, sum]) expectObservers(input);
+  });
+
   it('can resubscribe during cascading teardown', () => {
     const a = atom(1);
     const b = atom(2);
