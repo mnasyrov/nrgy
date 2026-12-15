@@ -756,7 +756,10 @@ function createSourceAtom<T>(storage: AtomStorage<T>): SourceAtom<T> {
   return source;
 }
 
-function destroyObserverRefs(sourceNode: BaseSourceNode): void {
+function takeObservers(
+  sourceNode: BaseSourceNode,
+  pending: ObserverRef[],
+): void {
   const list = sourceNode.observerRefs;
   if (!list) {
     return;
@@ -775,13 +778,27 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
       pruneDependencies(ref.node);
     }
   }
-  for (let i = 0; i < list.items.length; i++) {
+  // Queue siblings in reverse so descendants always run before the next
+  // sibling. Each destruction owns its stack, including reentrant calls.
+  for (let i = list.items.length - 1; i >= 0; i--) {
     const ref = list.items[i];
-    if (!ref) continue;
+    if (ref) pending.push(ref);
+  }
+  list.items.length = 0;
+  list.live = 0;
+}
+
+function destroyObserverRefs(sourceNode: BaseSourceNode): void {
+  if (!sourceNode.observerRefs) return;
+  const pending: ObserverRef[] = [];
+  takeObservers(sourceNode, pending);
+  while (pending.length) {
+    const ref = pending.pop()!;
     const node = ref.node;
     if (node.type === NODE_TYPE_COMPUTED) {
       if (node.status !== COMPUTED_STATUS_STALE) {
-        destroyComputed(node);
+        resetComputed(node);
+        takeObservers(node, pending);
       } else if (ref.revision?.cleared) {
         // An independent input can be destroyed while a write is queued.
         // Reset this cache but do not cancel pending deliveries.
@@ -793,9 +810,6 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
       if (!node.dirty) destroyEffect(node);
     }
   }
-
-  list.items.length = 0;
-  list.live = 0;
 }
 
 let lastDestruction = 0;
@@ -1131,7 +1145,7 @@ export const compute: ComputeFn = function <T>(
 };
 
 function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
-  const computed = (() => getComputedValue(node)) as Atom<T>;
+  const computed = (getComputedValue<T>).bind(undefined, node) as Atom<T>;
   computed[ATOM_SYMBOL] = node;
 
   return computed;
@@ -1154,8 +1168,7 @@ function clearComputedCache(node: ComputedNode<any>): void {
   node.valueState = COMPUTED_VALUE_UNSET;
 }
 
-/** @internal */
-export function destroyComputed<T>(node: ComputedNode<T>): void {
+function resetComputed<T>(node: ComputedNode<T>): void {
   invalidate(node, RUNTIME.epoch);
   if (node.revision) node.revision.cleared = true;
   clearComputedCache(node);
@@ -1166,7 +1179,6 @@ export function destroyComputed<T>(node: ComputedNode<T>): void {
   node.reads = 0;
   node.bySource = undefined;
   node.previousOrder = undefined;
-  destroyObserverRefs(node);
 }
 
 // Each source contributes one bit to every computation that reads it,
@@ -1244,15 +1256,15 @@ function needsRefresh(node: ComputedNode<any>): boolean {
   }
 }
 
-function refreshDetached(node: ComputedNode<any>): void {
+function refreshDetached(node: ComputedNode<any>): boolean {
   if (unaffectedByLastWrite(node, RUNTIME.epoch)) {
     node.checkedAt = RUNTIME.epoch;
-  } else if (needsRefresh(node)) {
-    recomputeValue(node);
+    return false;
   }
+  return needsRefresh(node);
 }
 
-function getComputedValue<T>(node: ComputedNode<T>): T {
+function shouldRecompute(node: ComputedNode<any>): boolean {
   if (
     node.status !== COMPUTED_STATUS_STABLE ||
     node.valueState === COMPUTED_VALUE_ERROR
@@ -1269,11 +1281,67 @@ function getComputedValue<T>(node: ComputedNode<T>): T {
     ) {
       needsRefresh(node);
     }
-    recomputeValue(node);
-  } else if (node.checkedAt !== RUNTIME.epoch && !node.observerRefs?.live) {
-    refreshDetached(node);
+    return true;
   }
+  return (
+    node.checkedAt !== RUNTIME.epoch &&
+    !node.observerRefs?.live &&
+    refreshDetached(node)
+  );
+}
 
+function getComputedValue<T>(node: ComputedNode<T>): T {
+  if (shouldRecompute(node)) {
+    const prevObserver = RUNTIME.activeObserver;
+    RUNTIME.activeObserver = node;
+
+    const retry =
+      node.valueState === COMPUTED_VALUE_ERROR &&
+      node.status === COMPUTED_STATUS_STABLE &&
+      (node.checkedAt === RUNTIME.epoch ||
+        !!node.observerRefs?.live ||
+        !needsRefresh(node));
+    node.status = COMPUTED_STATUS_COMPUTING;
+    const previousRevision = node.revision;
+    node.revision = undefined;
+    // Rebuild the read prefix. Stable graphs never need pruning.
+    node.reads = 0;
+    node.inputMask = 0;
+
+    try {
+      const newValue: T = node.computation();
+
+      node.status = COMPUTED_STATUS_STABLE;
+
+      const equal = node.equal ?? defaultEquals;
+      if (
+        node.valueState !== COMPUTED_VALUE_SET ||
+        !equal(node.value, newValue)
+      ) {
+        node.value = newValue;
+        node.valueState = COMPUTED_VALUE_SET;
+        node.version = nextSafeInteger(node.version);
+      }
+    } catch (err) {
+      node.status = COMPUTED_STATUS_STABLE;
+      // Errors can be retried even without a write to a tracked input.
+      node.inputMask = -1;
+      if (retry && Object.is(node.value, err)) {
+        node.revision = previousRevision;
+      }
+      node.value = err;
+      node.valueState = COMPUTED_VALUE_ERROR;
+      node.version = nextSafeInteger(node.version);
+    } finally {
+      RUNTIME.activeObserver = prevObserver;
+      node.checkedAt = RUNTIME.epoch;
+      if (node.reads < node.dependencies.length) pruneDependencies(node);
+    }
+  }
+  return finishComputedRead(node);
+}
+
+function finishComputedRead<T>(node: ComputedNode<T>): T {
   const observer = RUNTIME.activeObserver;
   if (observer) {
     if (observer.type === NODE_TYPE_COMPUTED) {
@@ -1295,59 +1363,6 @@ function getComputedValue<T>(node: ComputedNode<T>): T {
   }
 
   return node.value;
-}
-
-/** @internal */
-function recomputeValue<T>(node: ComputedNode<T>): boolean {
-  const prevObserver = RUNTIME.activeObserver;
-  RUNTIME.activeObserver = node;
-
-  const retry =
-    node.valueState === COMPUTED_VALUE_ERROR &&
-    node.status === COMPUTED_STATUS_STABLE &&
-    (node.checkedAt === RUNTIME.epoch ||
-      !!node.observerRefs?.live ||
-      !needsRefresh(node));
-  node.status = COMPUTED_STATUS_COMPUTING;
-  const previousRevision = node.revision;
-  node.revision = undefined;
-  // Rebuild the read prefix. Stable graphs never need pruning.
-  node.reads = 0;
-  node.inputMask = 0;
-
-  try {
-    const newValue: T = node.computation();
-
-    node.status = COMPUTED_STATUS_STABLE;
-
-    const equal = node.equal ?? defaultEquals;
-    if (
-      node.valueState !== COMPUTED_VALUE_SET ||
-      !equal(node.value, newValue)
-    ) {
-      node.value = newValue;
-      node.valueState = COMPUTED_VALUE_SET;
-      node.version = nextSafeInteger(node.version);
-      return true;
-    }
-  } catch (err) {
-    node.status = COMPUTED_STATUS_STABLE;
-    // Errors can be retried even without a write to a tracked input.
-    node.inputMask = -1;
-    if (retry && Object.is(node.value, err)) {
-      node.revision = previousRevision;
-    }
-    node.value = err;
-    node.valueState = COMPUTED_VALUE_ERROR;
-    node.version = nextSafeInteger(node.version);
-    return true;
-  } finally {
-    RUNTIME.activeObserver = prevObserver;
-    node.checkedAt = RUNTIME.epoch;
-    if (node.reads < node.dependencies.length) pruneDependencies(node);
-  }
-
-  return false;
 }
 
 // 2.0 allows one last invalidation from the previous branch. Retain at

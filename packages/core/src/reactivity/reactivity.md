@@ -109,6 +109,12 @@ For a selector and two alternatives only the third slot remains to check
 after the first two. If only one input is unread, its flag tells whether
 the computation just left that branch or had already left it earlier.
 
+Teardown uses a local stack. It snapshots siblings before the first
+callback and processes descendants in depth-first order, even if a
+callback destroys another source. Updating a chain still calls user
+computations synchronously. Its maximum depth depends on the JS engine
+and the stack used by each computation.
+
 For up to 32 slots, insertion sort restores order and updates moved indices
 in one pass. Larger lists use a general sort and a separate index pass.
 
