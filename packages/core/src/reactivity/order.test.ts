@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../utils/batch';
 import { runEffects } from '../utils/runEffects';
-import { atom, compute, effect, getAtomNode } from './reactivity';
+import { atom, compute, effect, getAtomNode, syncEffect } from './reactivity';
 
 describe.each([true, false])('batch order (sync = %s)', (sync) => {
   it.each([
@@ -155,5 +155,90 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
     runEffects();
     expect(log).toEqual(inside ? ['x2', 'b2'] : ['b2']);
     second.destroy();
+  });
+});
+
+describe('batch order across a repeated switch', () => {
+  it('ignores a shared change that predates the former reader', () => {
+    const gate = atom(0);
+    const root = atom(0);
+    const x = compute(gate);
+    const y = compute(() => (root() % 2 ? x() : root()));
+    const z = compute(() => (gate() % 2 ? y() : x()));
+    const log: string[] = [];
+    const handles = [
+      syncEffect(x, (v) => log.push('x' + v)),
+      syncEffect(y, (v) => log.push('y' + v)),
+      syncEffect(z, (v) => log.push('z' + v)),
+    ];
+    root.set(1);
+    root.set(2);
+    gate.set(1);
+    gate.set(2);
+    log.length = 0;
+    batch(() => {
+      root.set(4);
+      gate.set(4);
+    });
+    expect(log).toEqual(['y4', 'z4', 'x4']);
+    for (const sub of handles) sub.destroy();
+  });
+
+  it('preserves the first change across a switch back to a detached input', () => {
+    const gate = atom(false);
+    const first = atom(1);
+    const a = atom(0);
+    const b = atom(0);
+    const old = compute(() => (first() % 2 ? a() : first()));
+    const x = compute(() => (gate() ? a() : old()));
+    const y = compute(() => (gate() ? old() : b()));
+    const z = compute(y);
+    const log: string[] = [];
+    const handles = [
+      syncEffect(b, (v) => log.push('b' + v)),
+      syncEffect(x, (v) => log.push('x' + v)),
+      syncEffect(z, (v) => log.push('z' + v)),
+    ];
+    first.set(2);
+    gate.set(true);
+    batch(() => {
+      a.set(3);
+      gate.set(false);
+    });
+    log.length = 0;
+    batch(() => {
+      first.set(1);
+      b.set(1);
+    });
+    expect(log).toEqual(['x3', 'b1', 'z1']);
+    for (const sub of handles) sub.destroy();
+  });
+
+  it('ranks a former route through a live sibling before its later write', () => {
+    const root = atom(1);
+    const gate = atom(false);
+    const toggle = atom(false);
+    const old = compute(root);
+    const x = compute(() => (gate() ? 0 : old()));
+    const left = compute(x);
+    const y = compute(() => (toggle() ? root() : 1));
+    const right = compute(y);
+    const sum = compute(() => (right() === 1 ? y() : right() + x()));
+    const log: string[] = [];
+    const one = syncEffect(left, (v) => log.push('left' + v));
+    root.set(2);
+    const two = syncEffect(sum, (v) => log.push('right' + v));
+    batch(() => {
+      toggle.set(true);
+      gate.set(true);
+    });
+    log.length = 0;
+    batch(() => {
+      root.set(3);
+      gate.set(false);
+    });
+    expect(log).toEqual(['right6', 'left3']);
+    one.destroy();
+    two.destroy();
   });
 });

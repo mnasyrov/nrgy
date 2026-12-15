@@ -80,6 +80,10 @@ former atom written first needs no traversal. A change before the batch
 expires the saved position, even if a detached computation is first read
 after an unrelated write inside the batch.
 
+An earlier change to a shared computation cannot consume a position that
+a reader acquired later. When a cached branch returns, the first change
+recorded for its previous inputs still determines its place in the batch.
+
 A subscription created before the first write keeps its initial delivery
 ahead of that write, even if a preceding lazy read enabled batch ordering.
 

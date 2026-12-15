@@ -71,6 +71,8 @@ type Revision = {
   cleared?: boolean;
   // A former reader can use this revision to recover its batch position.
   marked: boolean;
+  // Only marked computations need the read sequence at invalidation.
+  changedBeforeRead?: number;
 };
 
 // Most branch switches remove just one input.
@@ -227,14 +229,22 @@ function rememberActive(
 
 // The first write consumes the former position. An earlier mutation on
 // any input invalidates it even if a different input changes in this batch.
-function expired(revision: Revision, start: number): boolean {
+function expired(revision: Revision, start: number, readOrder = 0): boolean {
   if (revision.cleared || (revision.changedAt && revision.changedAt <= start))
     return true;
   const inputs = history.get(revision);
   if (!inputs) return false;
   const pending = new Set(inputs);
   for (const { revision: input } of pending) {
-    if (input.cleared || (input.changedAt && input.changedAt <= start))
+    // A former path could already have changed before this reader
+    // joined the shared computation. That change cannot consume its slot.
+    if (
+      input.cleared ||
+      (input.changedAt &&
+        input.changedAt <= start &&
+        (input.changedBeforeRead === undefined ||
+          input.changedBeforeRead > readOrder))
+    )
       return true;
     const parents = history.get(input);
     if (parents) for (const parent of parents) pending.add(parent);
@@ -287,15 +297,20 @@ function findPosition(
   for (const [node, path] of pending) {
     if ('dependencies' in node) {
       for (const ref of node.dependencies) {
-        if (ref.revision!.changedAt !== epoch) continue;
-        if ('state' in ref.source) accept(epoch, prepend(path, ref.order));
-        else edge(ref.source, path, ref.order);
+        const changed = ref.revision!.changedAt === epoch;
+        if ('state' in ref.source) {
+          if (changed) accept(epoch, prepend(path, ref.order));
+        } else if (changed || ref.source.previousOrder) {
+          // A later write can reach this sibling through a shorter former
+          // path even while its current input still has the old value.
+          edge(ref.source, path, ref.order);
+        }
       }
       const previous = node.previousOrder;
       if (previous instanceof Map) {
         for (const [revision, order] of previous)
-          if (!expired(revision, start)) edge(revision, path, order);
-      } else if (previous && !expired(previous.revision, start))
+          if (!expired(revision, start, order)) edge(revision, path, order);
+      } else if (previous && !expired(previous.revision, start, previous.order))
         edge(previous.revision, path, previous.order);
     } else {
       const inputs = history.get(node);
@@ -1362,10 +1377,16 @@ function invalidate(node: ComputedNode<any>, epoch: number): void {
   if (node.revision) {
     if (RUNTIME.batchLock && node.revision.marked) {
       RUNTIME.orderingBatch = true;
-      if (node.observerRefs?.live && !node.revision.changedAt) {
+      if (
+        node.observerRefs?.live &&
+        !node.revision.changedAt &&
+        !history.has(node.revision)
+      ) {
         rememberActive(node, node.revision, epoch);
       }
     }
+    if (node.revision.marked)
+      node.revision.changedBeforeRead = RUNTIME.nextOrder;
     node.revision.changedAt = epoch;
   }
 }
