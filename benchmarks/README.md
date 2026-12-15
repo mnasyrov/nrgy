@@ -53,20 +53,30 @@ inputs feeding one output, repeated reads of one input, a stable intermediate
 result and two eight-layer graphs of width 256. The latter observe all outputs
 or read one in 16 with a value change every 32 writes.
 
+`branched-pull` and `branched-push` add 128 writes to six layers of 33
+nodes with nine outputs. Each node selects six distinct inputs from the
+previous layer. At three out of four positions an odd first input makes
+the node skip one of the other five. This exercises changing input order
+and membership beyond the two-input graphs.
+
 An independent evaluator recomputes all nodes in order. During the first warmup
 the suite checks the output sequence against that evaluator. Every sample also
 checks the checksum, callback count and reproducibility of the computation
 count within each build. Counts exclude initial reads and notifications.
 Different implementations may perform different numbers of computations.
 Compare repeated runs on the same idle machine before drawing conclusions
-from small timing differences.
+from small timing differences. Repeat the comparison in fresh processes
+with the paths for `--baseline` and `--candidate` swapped equally often.
+Group results by build hash to reduce the effect of load order.
 
 ## Memory after unsubscribe
 
 `memory.mjs` creates 10,000 concurrent subscriptions with a private
 computation per effect (`inline`) or a single shared computation (`shared`).
 Both synchronous and deferred modes run, with `runEffects()` flushing deferred
-work. Each build gets two warmups and six samples per case.
+work after each post-unsubscribe write. This catches a stray notification even
+when the second write restores the initial value. Each build gets two warmups
+and six samples per case.
 
 `destroyMs` measures the full unsubscribe loop. The three byte columns show
 median changes in V8 `heapUsed` since just before subscribing, while active,

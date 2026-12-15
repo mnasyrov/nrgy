@@ -18,6 +18,15 @@ const extended = [
   { name: 'fan-in', width: 256, steps: 512 },
   { name: 'repeated-reads' },
   { name: 'stable-output' },
+  {
+    name: 'branched-pull',
+    width: 33,
+    layers: 6,
+    stride: 4,
+    steps: 128,
+    pull: true,
+  },
+  { name: 'branched-push', width: 33, layers: 6, stride: 4, steps: 128 },
   { name: 'large-push', width: 256, layers: 8, stride: 1, steps: 256 },
   {
     name: 'sparse-pull',
@@ -54,6 +63,34 @@ function graph({ name, layers, stride }, inputs, derive) {
       return Array.from({ length: 512 }, (_, i) => derive(() => root() + i));
     case 'fan-in':
       return [derive(() => inputs.reduce((sum, read) => sum + read(), 0))];
+    case 'branched-pull':
+    case 'branched-push': {
+      // Switch between five and six distinct inputs from the previous layer.
+      assert(inputs.length >= 6);
+      let state = seed;
+      let row = inputs;
+      for (let depth = 0; depth < layers; depth++) {
+        const prev = row;
+        row = prev.map((_, i) => {
+          const links = new Set();
+          while (links.size < 6) {
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            links.add(prev[state % prev.length]);
+          }
+          const sources = [...links];
+          return derive(() => {
+            const first = sources[0]();
+            const skip = i % 4 && first % 2 ? 1 + (first % 5) : -1;
+            let value = first;
+            for (let j = 1; j < sources.length; j++) {
+              if (j !== skip) value += (j + 1) * sources[j]();
+            }
+            return value % 65521;
+          });
+        });
+      }
+      return row.filter((_, i) => i % stride === 0);
+    }
     case 'deep': {
       let last = root;
       for (let depth = 0; depth < 256; depth++) {

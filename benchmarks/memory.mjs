@@ -65,7 +65,11 @@ async function measure(api, mode, shape, candidate) {
   handles.length = 0;
   const released = { source: inspect(source), shared: inspect(shared) };
   const releasedBytes = (await heapUsed()) - before;
+  // Flushing only after 1 → 2 would restore the original parity and
+  // could hide an effect still subscribed to this source.
   source.set(1);
+  api.runEffects();
+  assert.equal(calls, count, 'Notification on the first write after destroy');
   source.set(2);
   api.runEffects();
   const updatedBytes = (await heapUsed()) - before;
