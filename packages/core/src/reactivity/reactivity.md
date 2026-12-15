@@ -54,6 +54,25 @@ notification order. Adjacent slots may still have old positions if a deferred
 effect skipped a write. A later attachment can trigger a sort, so those
 positions must reflect the actual read order.
 
+When an observed computation switches branches, it remembers the positions
+of the last group of removed inputs by revision. These markers contain no
+references to the inputs or callbacks. Returning to the same revision restores
+its position. A new revision gets a new position. The last unsubscribe clears
+the saved positions.
+
+A revision shared by several readers records the first pending sibling's
+queue position as a number. When a later write schedules a former reader of
+that revision, its saved read order places it relative to the siblings.
+Ordinary batches without a change to a marked revision use the usual queues.
+
+Inside a `batch`, a write to a removed input can give a direct effect on the
+computation an earlier position if a live input also schedules it. The runtime
+orders pending effects before resuming the schedulers. Writing only to a
+removed input leaves the computation alone. With older branches or detached
+intermediate computations, delivery order can differ from 2.0.0, which kept
+obsolete paths until the next write. Avoid depending on those paths to run
+one effect before another.
+
 A computation keeps distinct inputs in read order at the front of its list.
 If the order changes, it swaps the matching edge with the next unread one.
 Only the unread suffix needs pruning. Lookup by source gets a `Map` on

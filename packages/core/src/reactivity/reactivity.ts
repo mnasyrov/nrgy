@@ -66,7 +66,17 @@ export type ObserverRef = {
 
 // Readers share a marker only for the revision they actually observed.
 // A lazy parent can skip many resets without a log of prior revisions.
-type Revision = { changedAt: number; cleared: boolean };
+type Revision = {
+  changedAt: number;
+  cleared: boolean;
+  // Only a revision with removed readers can need a slot in a later batch.
+  batchSlot?: number;
+};
+
+// Most branch switches remove just one input.
+type PreviousOrder =
+  | { revision: Revision; order: number }
+  | Map<Revision, number>;
 
 type Source = AtomNode | ComputedNode<any>;
 type Observers = {
@@ -122,6 +132,7 @@ export type ComputedNode<T> = BaseSourceNode & {
   dependencies: ObserverRef[];
   reads: number;
   bySource: Map<Source, ObserverRef> | undefined;
+  previousOrder: PreviousOrder | undefined;
   checkedAt: number;
   equal: ValueEqualityFn<T> | undefined;
   value: any;
@@ -155,6 +166,17 @@ export type EffectNode<T> = {
 // RUNTIME
 //
 
+type BatchEntry = {
+  node: EffectNode<any>;
+  epoch: number;
+  slot: number;
+  order: number;
+};
+
+function compareBatchEntries(a: BatchEntry, b: BatchEntry): number {
+  return a.epoch - b.epoch || a.slot - b.slot || a.order - b.order;
+}
+
 /**
  * @internal
  */
@@ -176,6 +198,10 @@ export class Runtime {
 
   /** @readonly */
   batchLock: number = 0;
+  private batchStart = 0;
+  orderingBatch = false;
+  private batchReordered = false;
+  private readonly batchQueue: BatchEntry[] = [];
 
   /**
    * Run a function in a tracked context
@@ -210,6 +236,7 @@ export class Runtime {
       this.batchLock++;
 
       if (this.batchLock === 1) {
+        this.batchStart = this.epoch;
         this.syncScheduler.pause();
         this.asyncScheduler.pause();
         this.microtaskScheduler.pause();
@@ -220,11 +247,88 @@ export class Runtime {
       this.batchLock--;
 
       if (this.batchLock === 0) {
+        if (this.orderingBatch) this.flushBatch();
         this.syncScheduler.resume();
         this.asyncScheduler.resume();
         this.microtaskScheduler.resume();
       }
     }
+  }
+
+  // An obsolete input used to reserve a queue position on its first write.
+  // Only move effects already reached through live dependencies. A dropped
+  // branch must never run a computation or keep its callbacks alive.
+  queueBatchEffect(node: EffectNode<any>): void {
+    let epoch = this.epoch;
+    const source = node.ref?.source;
+    // A direct reader of the first write precedes every derived reader.
+    if (epoch === this.batchStart + 1 && source && 'state' in source) {
+      node.scheduler?.schedule(node);
+      return;
+    }
+    let order = 0;
+    let earlier: Revision | undefined;
+    const previous = source && 'dependencies' in source && source.previousOrder;
+    if (previous instanceof Map) {
+      for (const [revision, position] of previous) {
+        const changed = revision.changedAt;
+        if (!revision.cleared && changed > this.batchStart && changed < epoch) {
+          epoch = changed;
+          order = position;
+          earlier = revision;
+        }
+      }
+    } else if (previous) {
+      const { changedAt, cleared } = previous.revision;
+      if (!cleared && changedAt > this.batchStart && changedAt < epoch) {
+        epoch = changedAt;
+        order = previous.order;
+        earlier = previous.revision;
+      }
+    }
+    // Readers of the same input share a slot. A former reader can be
+    // scheduled by a later write, yet precede an active sibling in that slot.
+    let slot = this.batchQueue.length;
+    if (earlier) {
+      const anchor = earlier.batchSlot ?? -1;
+      slot = anchor >= 0 ? anchor : Number.MAX_SAFE_INTEGER;
+      this.batchReordered = true;
+    } else if (!source) {
+      // Initial deliveries follow the readers of the preceding write.
+      slot = Infinity;
+    } else if ('dependencies' in source) {
+      for (const ref of source.dependencies) {
+        const revision = ref.revision!;
+        if (revision.changedAt === epoch && revision.batchSlot !== undefined) {
+          if (revision.batchSlot < 0) revision.batchSlot = slot;
+          slot = revision.batchSlot;
+          order = ref.order;
+          break;
+        }
+      }
+    }
+    this.batchQueue.push({ node, epoch, order, slot });
+  }
+
+  private flushBatch(): void {
+    this.orderingBatch = false;
+    if (this.batchReordered) {
+      const queue = this.batchQueue;
+      if (queue.length === 2) {
+        const [a, b] = queue;
+        if (compareBatchEntries(a, b) > 0) {
+          queue[0] = b;
+          queue[1] = a;
+        }
+      } else if (queue.length > 2) {
+        queue.sort(compareBatchEntries);
+      }
+      this.batchReordered = false;
+    }
+    // Both schedulers are still paused. Finish enqueuing before nested
+    // callbacks can open a new batch.
+    for (const { node } of this.batchQueue) node.scheduler?.schedule(node);
+    this.batchQueue.length = 0;
   }
 
   runEffects(): void {
@@ -283,8 +387,11 @@ function updateUpstream(root: ComputedNode<any>, active: boolean): void {
         next = branch;
       }
     }
-    if (!active && current.reads < current.dependencies.length) {
-      pruneDependencies(current);
+    if (!active) {
+      current.previousOrder = undefined;
+      if (current.reads < current.dependencies.length) {
+        pruneDependencies(current);
+      }
     }
     current = next ?? pending?.pop();
   }
@@ -453,6 +560,18 @@ function reorderInput(
     inputs[pos] = ref;
   } else {
     ref = createRef(source, observer);
+    // A reader returning to the same revision keeps its first position.
+    const previous = observer.previousOrder;
+    if (previous instanceof Map) {
+      const order = previous.get(ref.revision!);
+      if (order !== undefined) {
+        ref.order = order;
+        previous.delete(ref.revision!);
+      }
+    } else if (previous && previous.revision === ref.revision) {
+      ref.order = previous.order;
+      observer.previousOrder = undefined;
+    }
     // Avoid creating a map for small graphs that switch inputs frequently.
     if (inputs.length === 8 && !observer.bySource) {
       observer.bySource = new Map();
@@ -735,6 +854,9 @@ function commitAtomValue(node: AtomNode): void {
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
 
   if (node.revision) {
+    if (RUNTIME.batchLock && node.revision.batchSlot !== undefined) {
+      RUNTIME.orderingBatch = true;
+    }
     node.revision.changedAt = RUNTIME.epoch;
     node.revision = undefined;
   }
@@ -858,6 +980,13 @@ function propagateBranches(first: Observers): void {
     collectObservers(propagationQueue[i], propagationQueue, effectQueue);
   }
 
+  // A later branch can enable batch ordering midway through the traversal.
+  // Route the whole wave together to preserve the order of direct siblings.
+  if (RUNTIME.orderingBatch) {
+    for (const effect of effectQueue) RUNTIME.queueBatchEffect(effect);
+    return;
+  }
+
   // All effects are now dirty. Nested writes cannot enqueue pending siblings twice.
   for (let i = 0; i < effectQueue.length; i++) {
     const effect = effectQueue[i];
@@ -887,6 +1016,7 @@ export const compute: ComputeFn = function <T>(
     dependencies: NO_INPUTS,
     reads: 0,
     bySource: undefined,
+    previousOrder: undefined,
     equal: options?.equal,
     id: RUNTIME.nextId++,
     label: options?.label,
@@ -912,7 +1042,12 @@ function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
 // clear this node's cache, but must not clear those earlier readers.
 function invalidate(node: ComputedNode<any>, epoch: number): void {
   node.status = COMPUTED_STATUS_STALE;
-  if (node.revision) node.revision.changedAt = epoch;
+  if (node.revision) {
+    if (RUNTIME.batchLock && node.revision.batchSlot !== undefined) {
+      RUNTIME.orderingBatch = true;
+    }
+    node.revision.changedAt = epoch;
+  }
 }
 
 function clearComputedCache(node: ComputedNode<any>): void {
@@ -931,6 +1066,7 @@ export function destroyComputed<T>(node: ComputedNode<T>): void {
   node.dependencies = NO_INPUTS;
   node.reads = 0;
   node.bySource = undefined;
+  node.previousOrder = undefined;
   destroyObserverRefs(node);
 }
 
@@ -1113,6 +1249,7 @@ function pruneDependencies(node: ComputedNode<any>): void {
       }
     }
   }
+  let removed: PreviousOrder | undefined;
   let write = node.reads;
   for (let i = write; i < inputs.length; i++) {
     const ref = inputs[i];
@@ -1128,10 +1265,29 @@ function pruneDependencies(node: ComputedNode<any>): void {
       ref.slot = write;
       inputs[write++] = ref;
     } else {
-      if (ref.index >= 0) disconnect(ref);
+      if (ref.index >= 0) {
+        // A marker stores no pointer to its source. Keep positions for just
+        // the last group of removed inputs, never the old computations.
+        const revision = ref.revision!;
+        if (revision === ref.source.revision && !revision.changedAt) {
+          revision.batchSlot = -1;
+          if (!removed) {
+            removed = { revision, order: ref.order };
+          } else {
+            if (!(removed instanceof Map)) {
+              const first = removed;
+              removed = new Map();
+              removed.set(first.revision, first.order);
+            }
+            removed.set(revision, ref.order);
+          }
+        }
+        disconnect(ref);
+      }
       node.bySource?.delete(ref.source);
     }
   }
+  if (removed || switched) node.previousOrder = removed;
   if (write + 1 === inputs.length) inputs.pop();
   else if (write < inputs.length) inputs.length = write;
   if (write <= 4) node.bySource = undefined;
@@ -1197,7 +1353,9 @@ export const effect: EffectFn = function <T>(
     type: NODE_TYPE_EFFECT,
   };
 
-  scheduler.schedule(node);
+  if (RUNTIME.orderingBatch) {
+    RUNTIME.queueBatchEffect(node);
+  } else scheduler.schedule(node);
 
   return createSubscription(node);
 };
@@ -1247,6 +1405,7 @@ export function notifyEffect<T>(
   node.dirty = true;
 
   if (queue) queue.push(node);
+  else if (RUNTIME.orderingBatch) RUNTIME.queueBatchEffect(node);
   else node.scheduler?.schedule(node);
 }
 

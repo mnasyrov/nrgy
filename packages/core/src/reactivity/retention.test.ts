@@ -391,9 +391,11 @@ describe('computed lifetimes', () => {
     expect(linked().length).toBeLessThanOrEqual(2);
     const cached = selected[ATOM_SYMBOL].dependencies;
     expect(cached.length).toBeLessThanOrEqual(3);
+    expect(selected[ATOM_SYMBOL].previousOrder.revision).toBeDefined();
     expect(selected()).toBe(999);
     sub.destroy();
     expect(linked()).toHaveLength(0);
+    expect(selected[ATOM_SYMBOL].previousOrder).toBeUndefined();
   });
 
   it('honors a branch read early in a batch on the next pass', () => {
@@ -444,6 +446,227 @@ describe('computed lifetimes', () => {
     expect(log).toEqual(['first3', 'deferred3']);
     scope.destroy();
     expectObservers(source);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('reuses a returning branch position only for the same revision (changed = %s)', (changed) => {
+    const source = atom(1);
+    const gate = atom(true);
+    const shared = compute(source);
+    const selected = compute(() => (gate() ? shared() : 0));
+    const sibling = compute(shared);
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(selected, () => log.push('selected'));
+    scope.syncEffect(sibling, () => log.push('sibling'));
+
+    gate.set(false);
+    expectObservers(shared, 1);
+    if (changed) source.set(2);
+    gate.set(true);
+    log.length = 0;
+    source.set(3);
+    expect(log).toEqual(
+      changed ? ['sibling', 'selected'] : ['selected', 'sibling'],
+    );
+    scope.destroy();
+    for (const input of [gate, source, shared]) expectObservers(input);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('keeps the first write position across a branch switch (sync = %s)', (sync) => {
+    const index = atom(0);
+    const inputs = [atom(1), atom(1), atom(1)];
+    const selected = compute(() => inputs[index()]());
+    const log: string[] = [];
+    const reader = effect(selected, (v) => log.push('selected' + v), { sync });
+    const direct = effect(
+      inputs[2],
+      (v) => {
+        log.push('direct' + v);
+        if (v === 2) reader.destroy();
+      },
+      { sync },
+    );
+    runEffects();
+    index.set(1);
+    runEffects();
+    index.set(2);
+    runEffects();
+    expectObservers(inputs[0]);
+    log.length = 0;
+
+    batch(() => {
+      inputs[0].set(2);
+      batch(() => inputs[2].set(2));
+      expect(log).toEqual([]);
+    });
+    runEffects();
+    expect(log).toEqual(['selected2', 'direct2']);
+    direct.destroy();
+    expect(selected[ATOM_SYMBOL].previousOrder).toBeUndefined();
+    for (const input of [index, selected, ...inputs]) expectObservers(input);
+  });
+
+  it('keeps a new subscription behind earlier writes when a batch throws', () => {
+    const index = atom(0);
+    const inputs = [atom(1), atom(1), atom(1)];
+    const selected = compute(() => inputs[index()]());
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(selected, (v) => log.push('selected' + v));
+    scope.syncEffect(inputs[2], (v) => log.push('direct' + v));
+    index.set(1);
+    index.set(2);
+    log.length = 0;
+
+    expect(() =>
+      batch(() => {
+        inputs[0].set(2);
+        scope.syncEffect(inputs[0], (v) => log.push('new' + v));
+        inputs[2].set(2);
+        throw new Error('stop');
+      }),
+    ).toThrow('stop');
+    expect(log).toEqual(['selected2', 'new2', 'direct2']);
+    scope.destroy();
+    for (const input of [selected, index, ...inputs]) expectObservers(input);
+  });
+
+  it('ignores released branches outside the batch and after a live write', () => {
+    const index = atom(0);
+    const inputs = [atom(1), atom(1), atom(1)];
+    const selected = compute(() => inputs[index()]());
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(selected, (v) => log.push('selected' + v));
+    scope.syncEffect(inputs[2], (v) => log.push('direct' + v));
+    index.set(1);
+    index.set(2);
+    log.length = 0;
+
+    batch(() => inputs[0].set(2));
+    expect(log).toEqual([]);
+    batch(() => inputs[2].set(2));
+    expect(log).toEqual(['direct2', 'selected2']);
+
+    index.set(0);
+    index.set(1);
+    index.set(2);
+    log.length = 0;
+    batch(() => {
+      inputs[2].set(3);
+      inputs[0].set(3);
+    });
+    expect(log).toEqual(['direct3', 'selected3']);
+    scope.destroy();
+  });
+
+  it.each([
+    false,
+    true,
+  ])('respects the sibling position on a shared former input (first = %s)', (first) => {
+    const a = atom(1);
+    const b = atom(1);
+    const flag = atom(true);
+    const shared = compute(a);
+    const x = compute(() => (flag() ? shared() : b()));
+    const y = compute(shared);
+    const log: string[] = [];
+    const subscribeX = () => syncEffect(x, (v) => log.push('x' + v));
+    const subscribeY = () =>
+      syncEffect(y, (v) => {
+        log.push('y' + v);
+        if (v === 2) reader.destroy();
+      });
+    const sibling = first ? undefined : subscribeY();
+    const reader = subscribeX();
+    const other = sibling ?? subscribeY();
+    flag.set(false);
+    expectObservers(shared, 1);
+    log.length = 0;
+    batch(() => {
+      a.set(2);
+      b.set(2);
+    });
+    expect(log).toEqual(first ? ['x2', 'y2'] : ['y2']);
+    other.destroy();
+    for (const input of [a, b, shared, flag, x, y]) expectObservers(input);
+  });
+
+  it('keeps direct siblings in order when a branch enables batch ordering', () => {
+    const source = atom(1);
+    const flag = atom(true);
+    const shared = compute(source);
+    const selected = compute(() => (flag() ? shared() : 0));
+    const scope = createScope();
+    const log: string[] = [];
+    scope.syncEffect(source, () => log.push('first'));
+    scope.syncEffect(selected, () => {});
+    scope.syncEffect(shared, () => {});
+    scope.syncEffect(source, () => log.push('second'));
+    flag.set(false);
+    log.length = 0;
+    batch(() => source.set(2));
+    expect(log).toEqual(['first', 'second']);
+    scope.destroy();
+    for (const input of [source, shared, selected, flag])
+      expectObservers(input);
+  });
+
+  it('keeps the positions of several removed inputs until reattachment', () => {
+    const a = atom(1);
+    const b = atom(1);
+    const left = compute(a);
+    const right = compute(b);
+    const flag = atom(true);
+    const alternate = atom(0);
+    const value = compute(() => (flag() ? left() + right() : alternate()));
+    const sibling = compute(left);
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(right, () => {});
+    scope.syncEffect(value, () => log.push('value'));
+    scope.syncEffect(sibling, () => log.push('sibling'));
+    scope.syncEffect(alternate, () => log.push('direct'));
+    flag.set(false);
+    expectObservers(left, 1);
+    expectObservers(right, 1);
+    log.length = 0;
+    batch(() => {
+      b.set(2);
+      alternate.set(3);
+    });
+    expect(log).toEqual(['value', 'direct']);
+
+    flag.set(true);
+    log.length = 0;
+    a.set(2);
+    expect(log).toEqual(['value', 'sibling']);
+    scope.destroy();
+    for (const input of [a, b, left, right, flag, alternate, value, sibling]) {
+      expectObservers(input);
+    }
+  });
+
+  it('releases a reversed dependency after a branch switch', () => {
+    const reverse = atom(false);
+    const source = atom(1);
+    const left: Atom<number> = compute(() => (reverse() ? right() : source()));
+    const right: Atom<number> = compute(() => (reverse() ? source() : left()));
+    const scope = createScope();
+    scope.syncEffect(right, () => {});
+    scope.syncEffect(left, () => {});
+    reverse.set(true);
+    expectObservers(left, 1);
+    source.set(2);
+    expect(left()).toBe(2);
+    scope.destroy();
+    for (const input of [reverse, source, left, right]) expectObservers(input);
   });
 
   it('keeps diamond notification order', () => {
