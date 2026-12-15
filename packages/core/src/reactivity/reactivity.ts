@@ -300,9 +300,9 @@ function findPosition(
         const changed = ref.revision!.changedAt === epoch;
         if ('state' in ref.source) {
           if (changed) accept(epoch, prepend(path, ref.order));
-        } else if (changed || ref.source.previousOrder) {
-          // A later write can reach this sibling through a shorter former
-          // path even while its current input still has the old value.
+        } else {
+          // A former path may be several stable computations upstream.
+          // Walk metadata only, without evaluating any of these inputs.
           edge(ref.source, path, ref.order);
         }
       }
@@ -374,7 +374,6 @@ export class Runtime {
   batchLock: number = 0;
   private batchStart = 0;
   orderingBatch = false;
-  private batchReordered = false;
   private readonly batchQueue: BatchEntry[] = [];
 
   /**
@@ -464,7 +463,6 @@ export class Runtime {
         !previous.revision.cleared &&
         !history.has(previous.revision)
       ) {
-        this.batchReordered = true;
         queue.push({
           node,
           epoch: previous.revision.changedAt,
@@ -473,7 +471,6 @@ export class Runtime {
         return;
       }
       const position = findPosition(source, epoch, this.batchStart);
-      if (position.epoch < epoch) this.batchReordered = true;
       queue.push({ node, epoch: position.epoch, path: position.path });
     }
   }
@@ -481,15 +478,14 @@ export class Runtime {
   private flushBatch(): void {
     this.orderingBatch = false;
     const queue = this.batchQueue;
-    const reorder = this.batchReordered;
-    this.batchReordered = false;
 
-    // A direct effect and its derived sibling often trade places. Pop both
+    // A former path can win even within a single write. Compare positions
+    // whenever multiple effects are waiting in this ordered queue. Pop both
     // entries to release the nodes and reuse the short array on the next batch.
     if (queue.length === 2) {
       let second = queue.pop()!;
       let first = queue.pop()!;
-      if (reorder && compareBatchEntries(first, second) > 0) {
+      if (compareBatchEntries(first, second) > 0) {
         const tmp = first;
         first = second;
         second = tmp;
@@ -498,7 +494,7 @@ export class Runtime {
       second.node.scheduler?.schedule(second.node);
     } else if (queue.length) {
       // Both schedulers stay paused until the entire queue has been drained.
-      if (reorder && queue.length > 1) queue.sort(compareBatchEntries);
+      if (queue.length > 1) queue.sort(compareBatchEntries);
       for (const { node } of queue) node.scheduler?.schedule(node);
       queue.length = 0;
     }
@@ -544,22 +540,19 @@ function connect(ref: ObserverRef): void {
   if (root) updateUpstream(root, true);
 }
 
-function disconnect(ref: ObserverRef, remember = false): void {
+function disconnect(ref: ObserverRef): void {
   const root = detach(ref);
-  if (root) updateUpstream(root, false, remember);
+  if (root) updateUpstream(root, false);
 }
 
 // A long chain can have been cached one node at a time before subscription.
-function updateUpstream(
-  root: ComputedNode<any>,
-  active: boolean,
-  remember = false,
-): void {
+function updateUpstream(root: ComputedNode<any>, active: boolean): void {
   let pending: ComputedNode<any>[] | undefined;
   let current: ComputedNode<any> | undefined = root;
   while (current) {
     let next: ComputedNode<any> | undefined;
-    if (remember && current.revision?.marked && !current.revision.changedAt) {
+    // The last reader may be a temporary effect unrelated to the switch.
+    if (!active && current.revision?.marked && !current.revision.changedAt) {
       rememberInputs(current, current.revision);
     }
     for (const ref of current.dependencies) {
@@ -1724,7 +1717,7 @@ function pruneDependencies(node: ComputedNode<any>): void {
             removed.set(revision, ref.order);
           }
         }
-        disconnect(ref, revision.marked);
+        disconnect(ref);
       }
       node.bySource?.delete(ref.source);
     }

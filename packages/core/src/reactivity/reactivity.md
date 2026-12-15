@@ -64,11 +64,12 @@ references to the inputs or callbacks. Returning to the same revision restores
 its position. A new revision gets a new position. The last unsubscribe clears
 the saved positions.
 
-If the last reader of an intermediate computation leaves during a branch
-switch, the runtime saves its input revisions and numeric read positions.
+When a switch marks an intermediate computation, the last reader to leave
+saves its input revisions and numeric read positions. That reader can be a
+temporary subscription which remains active after the switch.
 A weak map associates this metadata with the revision the reader observed.
-No saved path references a producer, its value, or its callbacks. Ordinary
-unsubscription does not create these paths. The snapshot follows current
+No saved path references a producer, its value, or its callbacks. Unmarked
+computations skip this step. The snapshot follows current
 inputs only. Copying earlier snapshots every time a reader is replaced
 would retain a growing chain of discarded positions.
 
@@ -83,6 +84,10 @@ after an unrelated write inside the batch.
 An earlier change to a shared computation cannot consume a position that
 a reader acquired later. When a cached branch returns, the first change
 recorded for its previous inputs still determines its place in the batch.
+A stable intermediate computation can hide a former branch farther upstream.
+The search follows these inputs without evaluating them. Even a single
+write can reach two effects by routes of different lengths, so the ordered
+queue compares paths within the same write as well.
 
 A subscription created before the first write keeps its initial delivery
 ahead of that write, even if a preceding lazy read enabled batch ordering.

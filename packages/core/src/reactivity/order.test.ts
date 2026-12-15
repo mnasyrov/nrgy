@@ -241,4 +241,88 @@ describe('batch order across a repeated switch', () => {
     one.destroy();
     two.destroy();
   });
+
+  it.each([
+    1, 4, 32,
+  ])('preserves the earlier path through %i unchanged levels', (depth) => {
+    const oldInput = atom(1);
+    const current = atom(1);
+    const offset = atom(1);
+    const other = atom(1);
+    const gate = atom(true);
+    const old = compute(oldInput);
+    let bridge = compute(() => (gate() ? old() : current()));
+    for (let i = 0; i < depth; i++) bridge = compute(bridge);
+    const total = compute(() => bridge() + offset());
+    const log: number[] = [];
+    const first = syncEffect(total, (value) => log.push(value));
+    const second = syncEffect(other, (value) => {
+      log.push(value);
+      if (value === 2) first.destroy();
+    });
+    gate.set(false);
+    log.length = 0;
+    batch(() => {
+      oldInput.set(2);
+      other.set(2);
+      offset.set(2);
+    });
+    expect(log).toEqual([3, 2]);
+    first.destroy();
+    second.destroy();
+    for (const input of [oldInput, current, offset, old, bridge, total])
+      expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
+  });
+
+  it('keeps a former path when a temporary subscriber disconnects last', () => {
+    const a = atom(1);
+    const b = atom(1);
+    const other = atom(1);
+    const gate = atom(true);
+    const old = compute(a);
+    const selected = compute(() => (gate() ? old() : b()));
+    const log: string[] = [];
+    const first = syncEffect(selected, (value) => log.push('x' + value));
+    const temporary = syncEffect(old, () => {});
+    const second = syncEffect(other, (value) => {
+      log.push('m' + value);
+      if (value === 2) first.destroy();
+    });
+    gate.set(false);
+    temporary.destroy();
+    expect(getAtomNode(a).observerRefs?.live ?? 0).toBe(0);
+    log.length = 0;
+    batch(() => {
+      a.set(2);
+      other.set(2);
+      b.set(2);
+    });
+    expect(log).toEqual(['x2', 'm2']);
+    first.destroy();
+    second.destroy();
+    for (const input of [a, b, other, old, selected])
+      expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
+  });
+
+  it('ranks two paths from a single write by the shorter former route', () => {
+    const input = atom(1);
+    const gate = atom(true);
+    const old = compute(input);
+    const current = compute(compute(compute(input)));
+    const sibling = compute(compute(compute(input)));
+    const selected = compute(() => (gate() ? old() : current()));
+    const log: string[] = [];
+    const first = syncEffect(selected, (v) => log.push('x' + v));
+    const second = syncEffect(sibling, (v) => {
+      log.push('y' + v);
+      if (v === 2) first.destroy();
+    });
+    gate.set(false);
+    log.length = 0;
+    batch(() => input.set(2));
+    expect(log).toEqual(['x2', 'y2']);
+    first.destroy();
+    second.destroy();
+    expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
+  });
 });
