@@ -928,6 +928,35 @@ describe('computed lifetimes', () => {
     for (const input of inputs) expectObservers(input);
   });
 
+  it.each([
+    1, 2, 31, 32, 33, 64,
+  ])('validates detached inputs across %i writes', (gap) => {
+    // The low eight ID bits coincide. The collision must not run the reader.
+    const source = atom(1);
+    const noise = atom(0);
+    for (let i = 2; i < 256; i++) atom(i);
+    const collision = atom(0);
+    expect(getAtomNode(collision).inputMask).toBe(
+      getAtomNode(source).inputMask,
+    );
+    let calls = 0;
+    const inner = compute(() => {
+      calls++;
+      return source();
+    });
+    const outer = compute(() => inner() * 2);
+    expect(outer()).toBe(2);
+    collision.set(1);
+    expect(outer()).toBe(2);
+    expect(calls).toBe(1);
+    source.set(3);
+    for (let i = 1; i < gap; i++) noise.set(i);
+    expect(outer()).toBe(6);
+    expect(calls).toBe(2);
+    expectObservers(source);
+    expectObservers(inner);
+  });
+
   it('does not skip a dependency that recovered from an error', () => {
     let failed = true;
     const child = compute(() => {

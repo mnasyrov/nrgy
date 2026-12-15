@@ -349,7 +349,8 @@ export class Runtime {
   nextId = 1;
   epoch = 0;
   nextOrder = 1;
-  changedMask = 0;
+  // Fixed-size write history contains only bit masks, never sources.
+  readonly recentMasks = new Int32Array(32);
 
   /** @readonly */
   activeObserver: ObserverNode | undefined;
@@ -870,7 +871,7 @@ export const atom: AtomFn = function <T>(
   const id = RUNTIME.nextId++;
   const node: AtomNode = {
     id,
-    inputMask: 1 << (id & 31),
+    inputMask: (1 << (id & 15)) | (1 << (16 + ((id >>> 4) & 15))),
     label: options?.label,
     observerRefs: undefined,
     revision: undefined,
@@ -984,7 +985,6 @@ let lastDestruction = 0;
 // Every subsequent reset must be visible before the next callback can
 // reuse that cache, even when no atom was written between the two reads.
 function beginReset(): void {
-  RUNTIME.changedMask = -1;
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
   lastDestruction = RUNTIME.epoch;
 }
@@ -1079,9 +1079,9 @@ function updateAtomValue<T>(
 }
 
 function commitAtomValue(node: AtomNode): void {
-  RUNTIME.changedMask = node.inputMask;
   node.version = nextSafeInteger(node.version);
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
+  RUNTIME.recentMasks[RUNTIME.epoch & 31] = node.inputMask;
 
   if (node.revision) {
     if (RUNTIME.batchLock && node.revision.marked) {
@@ -1349,7 +1349,7 @@ export const compute: ComputeFn = function <T>(
 };
 
 function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
-  const computed = (getComputedValue<T>).bind(undefined, node) as Atom<T>;
+  const computed = (getComputedValue<T>).bind(node) as Atom<T>;
   computed[ATOM_SYMBOL] = node;
 
   return computed;
@@ -1389,16 +1389,19 @@ function resetComputed<T>(node: ComputedNode<T>): void {
   node.previousOrder = undefined;
 }
 
-// Each source contributes one bit to every computation that reads it,
-// including indirect reads. After exactly one write, disjoint masks rule
-// out a change. Collisions and multiple writes fall back to exact versions.
-function unaffectedByLastWrite(
-  node: ComputedNode<any>,
-  epoch: number,
-): boolean {
-  return (
-    node.checkedAt + 1 === epoch && (node.inputMask & RUNTIME.changedMask) === 0
-  );
+// Each source contributes one bit in each half of the mask. A write
+// can affect a reader only when both bits are present. False positives
+// fall through to exact revision checks, just like resets and long gaps.
+function unaffectedByWrites(node: ComputedNode<any>, epoch: number): boolean {
+  const since = node.checkedAt;
+  if (since < lastDestruction || epoch - since > 32 || epoch <= since)
+    return false;
+  const mask = node.inputMask;
+  do {
+    const changed = RUNTIME.recentMasks[epoch & 31];
+    if ((mask & changed) === changed) return false;
+  } while (--epoch > since);
+  return true;
 }
 
 // Only internal data is inspected here. No computation or callback runs
@@ -1428,7 +1431,7 @@ function needsRefresh(node: ComputedNode<any>): boolean {
     if (source.revision === change && !change.changedAt) {
       if ('state' in source) continue;
       if (source.checkedAt !== epoch && !source.observerRefs?.live) {
-        if (unaffectedByLastWrite(source, epoch)) {
+        if (unaffectedByWrites(source, epoch)) {
           source.checkedAt = epoch;
           continue;
         }
@@ -1465,7 +1468,7 @@ function needsRefresh(node: ComputedNode<any>): boolean {
 }
 
 function refreshDetached(node: ComputedNode<any>): boolean {
-  if (unaffectedByLastWrite(node, RUNTIME.epoch)) {
+  if (unaffectedByWrites(node, RUNTIME.epoch)) {
     node.checkedAt = RUNTIME.epoch;
     return false;
   }
@@ -1569,7 +1572,8 @@ function shouldRecompute(node: ComputedNode<any>): boolean {
   );
 }
 
-function getComputedValue<T>(node: ComputedNode<T>): T {
+function getComputedValue<T>(this: ComputedNode<T>): T {
+  const node = this;
   if (shouldRecompute(node)) {
     const prevObserver = RUNTIME.activeObserver;
     RUNTIME.activeObserver = node;

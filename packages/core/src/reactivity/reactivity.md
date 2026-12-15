@@ -153,11 +153,14 @@ still delivers first. They contain no user callbacks or cached results.
 Each retry skips links from earlier attempts, and the next successful
 read removes them.
 
-A detached computation combines the bits of its direct and transitive
-inputs into a 32-bit mask, including any previous branch still able to
-invalidate an active child. If there was exactly one write and its bit is
-absent, the cached value is still valid. Collisions and multiple writes
-require exact version checks. Validation walks the graph iteratively,
+The getter binds the computation as its receiver so it passes no extra
+arguments through deep calls. Detached readers combine the masks of
+direct and indirect inputs, including retired inputs that can still
+invalidate an active child. Each source sets one bit in each half of a
+32-bit mask. A write can affect the reader only if both bits are present.
+The runtime stores the last 32 write masks in a ring without references to
+sources. A possible match, a longer gap or a reset requires exact revision
+checks. Validation walks the graph iteratively,
 without retaining a path after it returns. Source teardown requires
 checking all inputs to avoid applying an equality function to a cleared
 value. A successful read after an error rebuilds the mask.
