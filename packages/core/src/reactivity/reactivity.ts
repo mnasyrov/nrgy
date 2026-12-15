@@ -850,6 +850,15 @@ function destroyObserverRefs(sourceNode: BaseSourceNode): void {
 
 let lastDestruction = 0;
 
+// A callback earlier in the cascade may have read a detached parent.
+// Every subsequent reset must be visible before the next callback can
+// reuse that cache, even when no atom was written between the two reads.
+function beginReset(): void {
+  RUNTIME.changedMask = -1;
+  RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
+  lastDestruction = RUNTIME.epoch;
+}
+
 /** @internal */
 function destroyAtom<T>(storage: AtomStorage<T>): void {
   const node = storage.node;
@@ -857,9 +866,7 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
     return;
   }
   node.state = ATOM_STATE_PREDESTROY;
-  RUNTIME.changedMask = -1;
-  RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
-  lastDestruction = RUNTIME.epoch;
+  beginReset();
   if (node.revision) {
     node.revision.changedAt = lastDestruction;
     node.revision.cleared = true;
@@ -1231,6 +1238,7 @@ function clearComputedCache(node: ComputedNode<any>): void {
 }
 
 function resetComputed<T>(node: ComputedNode<T>): void {
+  beginReset();
   invalidate(node, RUNTIME.epoch);
   if (node.revision) node.revision.cleared = true;
   clearComputedCache(node);
@@ -1326,6 +1334,43 @@ function refreshDetached(node: ComputedNode<any>): boolean {
   return needsRefresh(node);
 }
 
+// Retrying an observed error from the other end of a cycle can reverse
+// the failed path. Keep the current acyclic inputs until a write makes the
+// computation stale. Only nested retries need this check.
+function preserveFailedPath(node: ComputedNode<any>): boolean {
+  const reader = RUNTIME.activeObserver;
+  if (reader?.type !== NODE_TYPE_COMPUTED || !node.observerRefs?.live)
+    return false;
+
+  const pending = new Set([node]);
+  const inputs = new Set<AtomNode>();
+  let closes = false;
+  for (const current of pending) {
+    for (const { source, retired } of current.dependencies) {
+      if (retired) continue;
+      if ('state' in source) {
+        if (source.state === ATOM_STATE_ALIVE) inputs.add(source);
+      } else if (source.status === COMPUTED_STATUS_COMPUTING) {
+        closes = true;
+      } else pending.add(source);
+    }
+  }
+  // If only the previous path has a live input, let that path retry
+  // normally so the new reader can subscribe to it in dependency order.
+  if (!closes || (!reader.reads && inputs.size)) return false;
+
+  // Both sides may have independent inputs. Observe these atoms directly
+  // until recovery, without installing a back edge to a computation.
+  for (const source of inputs) {
+    const pos = reader.reads;
+    const next = reader.dependencies[pos];
+    if (next?.source === source) readInput(source, reader, next, pos);
+    else if (!pos || reader.dependencies[pos - 1].source !== source)
+      registerInput(source, reader, next, pos);
+  }
+  return true;
+}
+
 function shouldRecompute(node: ComputedNode<any>): boolean {
   if (
     node.status !== COMPUTED_STATUS_STABLE ||
@@ -1333,6 +1378,9 @@ function shouldRecompute(node: ComputedNode<any>): boolean {
   ) {
     if (node.status === COMPUTED_STATUS_COMPUTING) {
       throw new Error('Detected cycle in computations');
+    }
+    if (node.status === COMPUTED_STATUS_STABLE && preserveFailedPath(node)) {
+      throw node.value;
     }
     // A pending update can lose its last observer before another input
     // is destroyed. Check whether the cached value may still be compared.
@@ -1372,6 +1420,12 @@ function getComputedValue<T>(node: ComputedNode<T>): T {
 
     try {
       const newValue: T = node.computation();
+      // Successful retries can replace a revision without an intervening
+      // write. A nonzero marker lets lazy parents finish validation even
+      // when the first retry precedes the first write (epoch zero).
+      if (retry && previousRevision) {
+        previousRevision.changedAt = RUNTIME.epoch || -1;
+      }
 
       node.status = COMPUTED_STATUS_STABLE;
 
@@ -1388,9 +1442,8 @@ function getComputedValue<T>(node: ComputedNode<T>): T {
       node.status = COMPUTED_STATUS_STABLE;
       // Errors can be retried even without a write to a tracked input.
       node.inputMask = -1;
-      if (retry && Object.is(node.value, err)) {
-        node.revision = previousRevision;
-      }
+      // Keep handled fallbacks cached even when each retry throws a new error.
+      if (retry) node.revision = previousRevision;
       node.value = err;
       node.valueState = COMPUTED_VALUE_ERROR;
       node.version = nextSafeInteger(node.version);

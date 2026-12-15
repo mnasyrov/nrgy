@@ -124,6 +124,22 @@ another clears the computation's own cache. Its readers still see the
 first event, an ordinary write, regardless of subsequent read order.
 No change log or list of detached readers is needed.
 
+Every reset in a teardown cascade advances the runtime epoch before
+callbacks run. A detached parent read by an earlier callback must see a
+later reset, including when a new subscription is created during teardown.
+
+Retrying a failed computation can produce another error without an input
+write. Direct readers receive the latest error. A parent that handled the
+error keeps its fallback cached until the inputs change. A successful
+retry marks the previous revision as changed, even before the first write.
+A detached parent can then validate its cache on the next epoch.
+
+Retrying from another node in a temporary cycle can disconnect a reader
+from the input that resolves the cycle. The runtime checks active failed
+paths during nested retries. It can reuse the existing error and observe
+independent source atoms directly, so a write can restore delivery without
+a permanent cycle of observer links.
+
 A detached computation combines the bits of its direct and transitive
 inputs into a 32-bit mask, including any previous branch still able to
 invalidate an active child. If there was exactly one write and its bit is
