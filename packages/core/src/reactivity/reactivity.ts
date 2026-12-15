@@ -75,7 +75,6 @@ type Observers = {
   lastOrder: number;
   unordered: boolean;
   lastRead: number;
-  stable: boolean;
 };
 
 /** @internal */
@@ -302,14 +301,12 @@ function attach(ref: ObserverRef): ComputedNode<any> | undefined {
       live: 1,
       lastOrder: ref.order,
       unordered: false,
-      stable: false,
       lastRead: 0,
     };
     source.observerRefs = list;
   } else {
     if (list.live && ref.order < list.lastOrder) list.unordered = true;
     list.lastOrder = ref.order;
-    list.stable = false;
     list.lastRead = ref.index = list.items.length;
     list.items.push(ref);
     list.live++;
@@ -367,7 +364,6 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
       next.index = i;
     }
     list.items.pop();
-    list.stable = false;
   } else {
     list.items[ref.index] = undefined;
   }
@@ -398,7 +394,6 @@ function revisionOf(source: Source): Revision {
 }
 
 function createRef(source: Source, node: ObserverNode): ObserverRef {
-  if (source.observerRefs) source.observerRefs.stable = false;
   return {
     node,
     source,
@@ -415,18 +410,12 @@ function createRef(source: Source, node: ObserverNode): ObserverRef {
 function recordRead(ref: ObserverRef): void {
   const list = ref.source.observerRefs;
   const index = ref.index;
-  if (list) {
-    // A contiguous prefix already has the right relative order.
-    if (index === list.lastRead + 1 && list.stable) {
-      list.lastRead = index;
-      return;
-    }
-    list.stable = false;
-    if (index >= 0) {
-      if (index < list.lastRead) list.unordered = true;
-      list.lastRead = index;
-      list.lastOrder = RUNTIME.nextOrder;
-    }
+  // A deferred reader may still carry an earlier order when the next
+  // propagation starts. Refresh the order even for consecutive indices.
+  if (list && index >= 0) {
+    if (index < list.lastRead) list.unordered = true;
+    list.lastRead = index;
+    list.lastOrder = RUNTIME.nextOrder;
   }
   ref.order = RUNTIME.nextOrder++;
 }
@@ -770,7 +759,6 @@ function collectObservers(
 ): void {
   if (observerRefs.unordered) restoreOrder(observerRefs);
   observerRefs.lastRead = -1;
-  observerRefs.stable = true;
   const items = observerRefs.items;
   for (let j = 0; j < items.length; j++) {
     const node = items[j]?.node;
@@ -823,7 +811,6 @@ function invalidateJoinedBranches(
 
   if (list.unordered) restoreOrder(list);
   list.lastRead = leftRefs.lastRead = rightRefs.lastRead = -1;
-  list.stable = leftRefs.stable = rightRefs.stable = true;
   invalidate(left, RUNTIME.epoch);
   invalidate(right, RUNTIME.epoch);
   invalidate(join, RUNTIME.epoch);
@@ -849,7 +836,6 @@ function propagateAtomChanges(sourceNode: AtomNode): void {
     }
     const node: ObserverNode = list.items[0]!.node;
     list.lastRead = -1;
-    list.stable = true;
     if (node.type === NODE_TYPE_EFFECT) {
       notifyEffect(node);
       return;

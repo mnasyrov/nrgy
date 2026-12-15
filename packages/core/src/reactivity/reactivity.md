@@ -49,6 +49,11 @@ invalidation from a plain atom in the previous branch. These links are
 discarded on a subsequent branch switch or after the last unsubscribe.
 Use pure computations and avoid relying on redundant notifications.
 
+When a reader observes a new input revision, it gets a fresh position in
+notification order. Adjacent slots may still have old positions if a deferred
+effect skipped a write. A later attachment can trigger a sort, so those
+positions must reflect the actual read order.
+
 A computation keeps distinct inputs in read order at the front of its list.
 If the order changes, it swaps the matching edge with the next unread one.
 Only the unread suffix needs pruning. Lookup by source gets a `Map` on

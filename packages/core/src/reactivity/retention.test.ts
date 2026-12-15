@@ -414,6 +414,38 @@ describe('computed lifetimes', () => {
     second.destroy();
   });
 
+  it('refreshes read order when a deferred sibling skips a write', () => {
+    const source = atom(0);
+    const first = compute(source);
+    const deferred = compute(source);
+    const cold = compute(source);
+    const log: string[] = [];
+    const scope = createScope();
+    scope.syncEffect(first, (value) => log.push('first' + value));
+    scope.effect(deferred, () => {});
+    runEffects();
+
+    // Only the synchronous sibling runs before the second write.
+    batch(() => {
+      source.set(1);
+      cold();
+    });
+    source.set(2);
+    runEffects();
+
+    // Attaching the cold reader out of order forces the list to be sorted.
+    scope.syncEffect(deferred, (value) => log.push('deferred' + value));
+    cold();
+    scope.syncEffect(source, () => {});
+    scope.syncEffect(cold, () => {});
+    log.length = 0;
+    source.set(3);
+    runEffects();
+    expect(log).toEqual(['first3', 'deferred3']);
+    scope.destroy();
+    expectObservers(source);
+  });
+
   it('keeps diamond notification order', () => {
     const a = atom(0);
     const x = compute(() => a() + 1);
