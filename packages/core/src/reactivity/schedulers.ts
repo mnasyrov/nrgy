@@ -33,51 +33,7 @@ export type TaskScheduler<Task> = Readonly<{
 export function createMicrotaskScheduler<Task>(
   taskExecutor: (task: Task) => void,
 ): TaskScheduler<Task> {
-  const queue = fastRingBuffer<Task>();
-  let isPlanned = false;
-  let isActive = false;
-  let isPaused = false;
-
-  const execute = () => {
-    if (isActive) return;
-
-    isPlanned = false;
-    isActive = true;
-
-    let task;
-    while (!isPaused && (task = shiftFastRingBuffer(queue))) {
-      taskExecutor(task);
-    }
-
-    isActive = false;
-  };
-
-  return {
-    isEmpty: () => isEmptyFastRingBuffer(queue),
-    schedule: (task) => {
-      const prevEmpty = isEmptyFastRingBuffer(queue);
-      pushFastRingBuffer(queue, task);
-
-      if (prevEmpty && !isActive && !isPlanned) {
-        isPlanned = true;
-        nrgyQueueMicrotask(execute);
-      }
-    },
-    execute,
-
-    pause: () => {
-      isPaused = true;
-    },
-
-    resume: () => {
-      isPaused = false;
-
-      if (!isPlanned && !isEmptyFastRingBuffer(queue)) {
-        isPlanned = true;
-        nrgyQueueMicrotask(execute);
-      }
-    },
-  };
+  return createScheduler(taskExecutor, true);
 }
 
 /**
@@ -86,52 +42,86 @@ export function createMicrotaskScheduler<Task>(
 export function createSyncTaskScheduler<Task>(
   taskExecutor: (task: Task) => void,
 ): TaskScheduler<Task> {
+  return createScheduler(taskExecutor, false);
+}
+
+function createScheduler<Task>(
+  taskExecutor: (task: Task) => void,
+  deferred: boolean,
+): TaskScheduler<Task> {
   const queue = fastRingBuffer<Task>();
+  let isPlanned = false;
   let isActive = false;
   let isPaused = false;
 
+  // Keep FIFO order, including tasks added by a failing task. A pause
+  // still takes effect immediately. Even undefined is a valid exception.
+  const drain = (failure?: { error: unknown }) => {
+    while (!isPaused && !isEmptyFastRingBuffer(queue)) {
+      const task = shiftFastRingBuffer(queue)!;
+      try {
+        taskExecutor(task);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
+  };
+
   const execute = () => {
     if (isActive) return;
+    isPlanned = false;
+    isActive = true;
+    try {
+      drain();
+    } finally {
+      isActive = false;
+    }
+  };
+
+  const plan = () => {
+    if (!isPlanned && !isActive) {
+      isPlanned = true;
+      nrgyQueueMicrotask(execute);
+    }
+  };
+
+  const scheduleAsync = (entry: Task) => {
+    pushFastRingBuffer(queue, entry);
+    plan();
+  };
+
+  const scheduleSync = (entry: Task) => {
+    // Avoid a ring-buffer round trip when no older work is pending.
+    if (isActive || isPaused || !isEmptyFastRingBuffer(queue)) {
+      pushFastRingBuffer(queue, entry);
+      if (!isActive && !isPaused) execute();
+      return;
+    }
 
     isActive = true;
-
-    let task;
-    while (!isPaused && (task = shiftFastRingBuffer(queue))) {
-      taskExecutor(task);
+    try {
+      taskExecutor(entry);
+    } catch (error) {
+      drain({ error });
+    } finally {
+      isActive = false;
     }
-    isActive = false;
+    if (!isEmptyFastRingBuffer(queue)) execute();
   };
 
   return {
     isEmpty: () => isEmptyFastRingBuffer(queue),
-    schedule: (entry) => {
-      // Avoid a ring-buffer round trip when no older work is pending.
-      // Nested schedules must still wait for the current callback to finish.
-      if (isActive || isPaused || !isEmptyFastRingBuffer(queue)) {
-        pushFastRingBuffer(queue, entry);
-        if (!isActive && !isPaused) execute();
-        return;
-      }
-
-      isActive = true;
-      try {
-        taskExecutor(entry);
-      } finally {
-        isActive = false;
-      }
-      if (!isEmptyFastRingBuffer(queue)) execute();
-    },
+    schedule: deferred ? scheduleAsync : scheduleSync,
     execute,
-
     pause: () => {
       isPaused = true;
     },
     resume: () => {
       isPaused = false;
-
-      if (!isEmptyFastRingBuffer(queue)) {
-        execute();
-      }
+      if (isEmptyFastRingBuffer(queue)) return;
+      if (deferred) plan();
+      else execute();
     },
   };
 }

@@ -177,6 +177,33 @@ function compareBatchEntries(a: BatchEntry, b: BatchEntry): number {
   return a.epoch - b.epoch || a.slot - b.slot || a.order - b.order;
 }
 
+// Each queue must be resumed or flushed even if an earlier one throws.
+// Keep the first exception, including a failure of the batch body.
+function runSchedulers(
+  sync: () => void,
+  deferred: () => void,
+  microtasks: () => void,
+  batchFailed = false,
+): void {
+  let failure;
+  try {
+    sync();
+  } catch (error) {
+    failure = { error };
+  }
+  try {
+    deferred();
+  } catch (error) {
+    failure ??= { error };
+  }
+  try {
+    microtasks();
+  } catch (error) {
+    failure ??= { error };
+  }
+  if (failure && !batchFailed) throw failure.error;
+}
+
 /**
  * @internal
  */
@@ -232,6 +259,7 @@ export class Runtime {
   }
 
   batch<T>(fn: () => T): T {
+    let failed = false;
     try {
       this.batchLock++;
 
@@ -243,14 +271,20 @@ export class Runtime {
       }
 
       return fn();
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
       this.batchLock--;
 
       if (this.batchLock === 0) {
         if (this.orderingBatch) this.flushBatch();
-        this.syncScheduler.resume();
-        this.asyncScheduler.resume();
-        this.microtaskScheduler.resume();
+        runSchedulers(
+          this.syncScheduler.resume,
+          this.asyncScheduler.resume,
+          this.microtaskScheduler.resume,
+          failed,
+        );
       }
     }
   }
@@ -342,9 +376,11 @@ export class Runtime {
   }
 
   runEffects(): void {
-    this.syncScheduler.execute();
-    this.asyncScheduler.execute();
-    this.microtaskScheduler.execute();
+    runSchedulers(
+      this.syncScheduler.execute,
+      this.asyncScheduler.execute,
+      this.microtaskScheduler.execute,
+    );
   }
 }
 
@@ -1016,7 +1052,11 @@ function notifyMixedPair(
     readers.lastRead = -1;
     if (!derived.dirty && !derived.isDestroyed) {
       derived.dirty = true;
-      notifyEffect(direct);
+      try {
+        notifyEffect(direct);
+      } catch (error) {
+        finishNotifications([derived], 0, error);
+      }
       scheduleEffect(derived);
       return true;
     }
@@ -1101,10 +1141,32 @@ function propagateBranches(first: Observers, batchRoot: boolean): void {
   }
 
   // All effects are now dirty. Nested writes cannot enqueue pending siblings twice.
-  for (let i = 0; i < effectQueue.length; i++) {
-    const effect = effectQueue[i];
-    effect.scheduler?.schedule(effect);
+  let i = 0;
+  try {
+    for (; i < effectQueue.length; i++) {
+      const effect = effectQueue[i];
+      effect.scheduler?.schedule(effect);
+    }
+  } catch (error) {
+    finishNotifications(effectQueue, i + 1, error);
   }
+}
+
+// A synchronous onError may throw before the remaining dirty siblings
+// have reached their schedulers. Future writes would skip those siblings.
+function finishNotifications(
+  queue: EffectNode<any>[],
+  start: number,
+  firstError: unknown,
+): never {
+  for (let i = start; i < queue.length; i++) {
+    try {
+      scheduleEffect(queue[i]);
+    } catch {
+      // Keep the original error while finishing the remaining deliveries.
+    }
+  }
+  throw firstError;
 }
 
 //
@@ -1486,7 +1548,17 @@ export const effect: EffectFn = function <T>(
     type: NODE_TYPE_EFFECT,
   };
 
-  scheduleEffect(node);
+  try {
+    scheduleEffect(node);
+  } catch (error) {
+    // A failed synchronous registration cannot return a subscription.
+    try {
+      destroyEffect(node);
+    } catch {
+      // Cleanup must not hide the initial failure.
+    }
+    throw error;
+  }
 
   return createSubscription(node);
 };

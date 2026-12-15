@@ -137,6 +137,19 @@ When a packed list has at most 16 observers, removing a link shifts later
 entries and updates their reverse indices immediately. Longer lists
 release the slot immediately and defer compaction.
 
+## Errors during delivery
+
+When an effect's `onError` throws, the runtime finishes scheduling pending
+siblings. At the end of a `batch` it resumes all three queues. An explicit
+`runEffects()` flushes all three queues even if an earlier one fails.
+The caller receives the first exception. If the batch action also failed,
+its exception takes precedence. Deferred effects still run in a microtask
+unless the caller flushes them explicitly.
+
+If synchronous registration throws before returning a subscription, the
+runtime disconnects that effect and runs its teardown. An exception from
+teardown cannot replace the registration error.
+
 ## Public API Description
 
 ### `atom<T>(initialValue, options?): SourceAtom<T>`
