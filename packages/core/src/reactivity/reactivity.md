@@ -55,10 +55,18 @@ Only the unread suffix needs pruning. Lookup by source gets a `Map` on
 the ninth edge and releases it when at most four edges remain. Reentrant
 writes use their own worklists.
 
-On a path with a single observer per node, a write propagates directly.
-At the first fork, breadth-first traversal marks pending effects before
-any callback runs. Direct effect subscriptions compare value versions
-without allocating input markers.
+A change follows a chain of single observers directly. It can also pass
+through two computed branches if their only reader is the same computation.
+The runtime marks both branches and their join stale before continuing.
+An extra reader, a pending branch or a different join requires breadth-first
+traversal of the observer lists. Each pass marks all pending effects before
+running callbacks. Direct effects compare value versions without allocating
+input markers.
+
+A computed reader checks the expected input slot before searching for a
+matching source. On a two-input branch, checking both slots is sufficient.
+For up to 32 slots, insertion sort restores order and updates moved indices
+in one pass. Larger lists use a general sort and a separate index pass.
 
 Computed readers of one revision share a marker recording when and how it first
 changed. For example, a write to one input followed by destruction of
@@ -75,7 +83,7 @@ without retaining a path after it returns. Source teardown requires
 checking all inputs to avoid applying an equality function to a cleared
 value. A successful read after an error rebuilds the mask.
 
-Removing a link from a short packed observer list shifts the remaining
+When a packed list has at most 16 observers, removing a link shifts later
 entries and updates their reverse indices immediately. Longer lists
 release the slot immediately and defer compaction.
 

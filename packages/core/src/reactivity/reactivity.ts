@@ -323,7 +323,9 @@ function restoreOrder(list: Observers): void {
   // Small lists dominate branch switches. Insertion sort can compact
   // their holes and repair each moved index without a second pass.
   const items = list.items;
-  if (items.length <= 8) {
+  // Bound quadratic work on wide fan-out while keeping medium-sized
+  // branches out of the general sort and index repair passes.
+  if (items.length <= 32) {
     let write = 0;
     for (let k = 0; k < items.length; k++) {
       const item = items[k];
@@ -335,8 +337,10 @@ function restoreOrder(list: Observers): void {
         prev.index = i;
         i--;
       }
-      item.index = i;
-      items[i] = item;
+      if (i !== k) {
+        item.index = i;
+        items[i] = item;
+      }
     }
     if (items.length !== write) items.length = write;
   } else {
@@ -355,7 +359,7 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
 
   if (ref.index === list.items.length - 1) {
     list.items.pop();
-  } else if (list.items.length <= 8 && list.live === list.items.length) {
+  } else if (list.items.length <= 16 && list.live === list.items.length) {
     // Short lists change often. Keep them packed and maintain read order.
     for (let i = ref.index; i + 1 < list.items.length; i++) {
       const next = list.items[i + 1]!;
@@ -449,7 +453,9 @@ function reorderInput(
   const inputs = observer.dependencies;
   const pos = observer.reads;
   if (pos > 0 && inputs[pos - 1].source === source) return undefined;
-  let ref = findInput(observer, source);
+  // The preceding and next slots have already been ruled out.
+  let ref =
+    pos === 1 && inputs.length <= 2 ? undefined : findInput(observer, source);
   if (ref) {
     if (ref.slot < pos) return undefined;
     const displaced = inputs[pos];
@@ -480,28 +486,35 @@ function reorderInput(
 }
 
 function appendObserverToNode(source: Source, observer: ObserverNode): void {
-  if (observer.type === NODE_TYPE_COMPUTED) {
-    const next = observer.dependencies[observer.reads];
-    const ref =
-      next?.source === source ? next : reorderInput(observer, source, next);
-    if (!ref) return;
-    observer.reads++;
-    observer.inputMask |= source.inputMask;
-    if (ref.retired) ref.retired = false;
-    if (ref.revision !== source.revision) {
-      ref.revision = revisionOf(source);
-      recordRead(ref);
-    }
-  } else if (!observer.isDestroyed) {
-    if (observer.ref) {
-      recordRead(observer.ref);
-      return;
-    }
-    // Array inputs have already been combined into one source by effect().
-    const ref = createRef(source, observer);
-    observer.ref = ref;
-    connect(ref);
+  if (observer.type === NODE_TYPE_EFFECT) {
+    registerEffect(source, observer);
+    return;
   }
+  const pos = observer.reads;
+  let ref = observer.dependencies[pos];
+  if (ref?.source !== source) {
+    const input = reorderInput(observer, source, ref);
+    if (!input) return;
+    ref = input;
+  }
+  observer.reads = pos + 1;
+  observer.inputMask |= source.inputMask;
+  if (ref.retired) ref.retired = false;
+  if (ref.revision === source.revision) return;
+  ref.revision = revisionOf(source);
+  recordRead(ref);
+}
+
+function registerEffect(source: Source, observer: EffectNode<any>): void {
+  if (observer.isDestroyed) return;
+  if (observer.ref) {
+    recordRead(observer.ref);
+    return;
+  }
+  // Array inputs have already been combined into one source by effect().
+  const ref = createRef(source, observer);
+  observer.ref = ref;
+  connect(ref);
 }
 
 /**
@@ -751,27 +764,23 @@ function commitAtomValue(node: AtomNode): void {
 // Collect one producer at a time. Worklist traversal and scanning a wide
 // observer list have very different iteration counts.
 function collectObservers(
-  src: BaseSourceNode,
-  propagationQueue: BaseSourceNode[],
+  observerRefs: Observers,
+  propagationQueue: Observers[],
   effectQueue: EffectNode<any>[],
 ): void {
-  const observerRefs = src.observerRefs;
-  if (!observerRefs) {
-    return;
-  }
-
   if (observerRefs.unordered) restoreOrder(observerRefs);
   observerRefs.lastRead = -1;
   observerRefs.stable = true;
-  for (let j = 0; j < observerRefs.items.length; j++) {
-    const node = observerRefs.items[j]?.node;
+  const items = observerRefs.items;
+  for (let j = 0; j < items.length; j++) {
+    const node = items[j]?.node;
     if (!node) continue;
 
     if (node.type === NODE_TYPE_COMPUTED) {
       if (node.status !== COMPUTED_STATUS_STALE) {
         invalidate(node, RUNTIME.epoch);
-        // Enqueue a computed node to propagate further to its own dependents
-        propagationQueue.push(node);
+        // Readers cannot detach until all pending effects have been marked.
+        if (node.observerRefs) propagationQueue.push(node.observerRefs);
       }
     } else {
       notifyEffect(node, effectQueue);
@@ -779,14 +788,66 @@ function collectObservers(
   }
 }
 
+// A pair of branches that immediately rejoin has no independent readers.
+// Invalidate both before continuing from the common consumer.
+function invalidateJoinedBranches(
+  list: Observers,
+): ComputedNode<any> | undefined {
+  const left = list.items[0]!.node;
+  if (
+    left.type !== NODE_TYPE_COMPUTED ||
+    left.status === COMPUTED_STATUS_STALE
+  ) {
+    return;
+  }
+  const leftRefs = left.observerRefs;
+  if (leftRefs?.items.length !== 1) return;
+
+  const right = list.items[1]!.node;
+  if (
+    right.type !== NODE_TYPE_COMPUTED ||
+    right.status === COMPUTED_STATUS_STALE
+  ) {
+    return;
+  }
+  const rightRefs = right.observerRefs;
+  if (rightRefs?.items.length !== 1) return;
+  const join = leftRefs.items[0]!.node;
+  if (
+    join !== rightRefs.items[0]!.node ||
+    join.type !== NODE_TYPE_COMPUTED ||
+    join.status === COMPUTED_STATUS_STALE
+  ) {
+    return;
+  }
+
+  if (list.unordered) restoreOrder(list);
+  list.lastRead = leftRefs.lastRead = rightRefs.lastRead = -1;
+  list.stable = leftRefs.stable = rightRefs.stable = true;
+  invalidate(left, RUNTIME.epoch);
+  invalidate(right, RUNTIME.epoch);
+  invalidate(join, RUNTIME.epoch);
+  return join;
+}
+
 // Notify all observers of this producer that its value is changed
 function propagateAtomChanges(sourceNode: AtomNode): void {
-  // A linear prefix has no siblings to queue. Switch to breadth-first
-  // traversal at the first fork, before scheduling any effect.
-  let current: BaseSourceNode = sourceNode;
-  while (current.observerRefs?.items.length === 1) {
-    const list = current.observerRefs;
-    const node = list.items[0]!.node;
+  // Avoid queues while propagation has only one path to effects.
+  let list = sourceNode.observerRefs;
+  while (list) {
+    if (list.items.length !== 1) {
+      const join =
+        list.items.length === 2 && list.live === 2
+          ? invalidateJoinedBranches(list)
+          : undefined;
+      if (!join) {
+        propagateBranches(list);
+        return;
+      }
+      list = join.observerRefs;
+      continue;
+    }
+    const node: ObserverNode = list.items[0]!.node;
     list.lastRead = -1;
     list.stable = true;
     if (node.type === NODE_TYPE_EFFECT) {
@@ -795,13 +856,16 @@ function propagateAtomChanges(sourceNode: AtomNode): void {
     }
     if (node.status === COMPUTED_STATUS_STALE) return;
     invalidate(node, RUNTIME.epoch);
-    current = node;
+    list = node.observerRefs;
   }
+}
 
+function propagateBranches(first: Observers): void {
   // Reentrant propagation is possible when effects update other atoms while
   // the current notification pass is still running, so each pass needs its own queues.
   const effectQueue: EffectNode<any>[] = [];
-  const propagationQueue: BaseSourceNode[] = [current];
+  const propagationQueue: Observers[] = [];
+  collectObservers(first, propagationQueue, effectQueue);
 
   // Breadth-first invalidation: traverse through computed nodes to reach effects
   for (let i = 0; i < propagationQueue.length; i++) {

@@ -557,7 +557,7 @@ describe('computed lifetimes', () => {
   });
 
   it.each([
-    5, 16,
+    5, 16, 17, 32, 33,
   ])('repairs indexed links in sparse reordered lists of %i', (size) => {
     const input = atom(0);
     const outputs = Array.from({ length: size }, (_, i) =>
@@ -578,6 +578,85 @@ describe('computed lifetimes', () => {
     expectObservers(input, size - 1);
     for (const handle of handles) handle.destroy();
     expectObservers(input);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('invalidates both sides of successive joins before delivery (sync = %s)', (sync) => {
+    const root = atom(1);
+    const a = compute(() => root() * 2);
+    const b = compute(() => root() + 1);
+    const sum = compute(() => b() + a());
+    const left = compute(() => sum() * 2);
+    const right = compute(() => sum() - 1);
+    const result = compute(() => left() + right());
+    const values: number[] = [];
+    const sub = effect(result, (v) => values.push(v), { sync });
+    runEffects();
+    root.set(2);
+    runEffects();
+    batch(() => {
+      root.set(3);
+      expect(a()).toBe(6);
+      root.set(4);
+    });
+    runEffects();
+    expect(values).toEqual([11, 20, 38]);
+    sub.destroy();
+    for (const node of [root, a, b, sum, left, right, result]) {
+      expectObservers(node);
+    }
+    root.set(5);
+    expect(result()).toBe(47);
+    expectObservers(root);
+  });
+
+  it('keeps a separate branch reader in breadth-first order across nested writes', () => {
+    const source = atom(0);
+    const left = compute(() => source() * 2);
+    const right = compute(() => source() + 1);
+    const sum = compute(() => left() + right());
+    const seen: string[] = [];
+    const sub = syncEffect(sum, (value) => seen.push('sum=' + value));
+    source.set(1);
+    const side = syncEffect(right, (value) => {
+      seen.push('right=' + value);
+      if (value === 3) source.set(3);
+    });
+    source.set(2);
+    side.destroy();
+    source.set(4);
+    sub.destroy();
+    expect(seen).toEqual([
+      'sum=1',
+      'sum=4',
+      'right=2',
+      'right=3',
+      'right=4',
+      'sum=10',
+      'sum=13',
+    ]);
+    for (const node of [source, left, right, sum]) expectObservers(node);
+  });
+
+  it('switches between a joined and a single input without keeping obsolete edges', () => {
+    const source = atom(1);
+    const active = atom(true);
+    const a = compute(() => source() + 1);
+    const b = compute(() => source() * 10);
+    const sum = compute(() => (active() ? a() + b() : b()));
+    const seen: number[] = [];
+    const sub = syncEffect(sum, (value) => seen.push(value));
+    source.set(2);
+    active.set(false);
+    expectObservers(a);
+    source.set(3);
+    active.set(true);
+    source.set(4);
+    sub.destroy();
+    expect(seen).toEqual([12, 23, 20, 30, 34, 45]);
+    for (const node of [source, active, a, b, sum]) expectObservers(node);
   });
 
   it('invalidates a detached parent through the previous active branch', () => {
