@@ -74,6 +74,8 @@ type Revision = {
   snapshot: OrderEdge[] | null | undefined;
   // Only marked computations need the read sequence at invalidation.
   changedBeforeRead?: number;
+  // Only plain atom revisions can be looked up directly on a later write.
+  atomOrder?: 'recent' | 'archived';
 };
 
 // Most branch switches remove just one input.
@@ -177,6 +179,39 @@ const DIRECT: Path = { depth: 0, order: 0, next: undefined };
 const INITIAL: Path = { depth: Infinity, order: 0, next: undefined };
 type Position = { epoch: number; path: Path };
 type BatchEntry = Position & { node: EffectNode<any> };
+
+// Several switches can retire a plain input before its first write. Keep
+// just the read order, weakly keyed by both the reader and the revision.
+// Neither a discarded source nor a detached computation is kept alive.
+const earlierOrders = new WeakMap<
+  ComputedNode<any>,
+  WeakMap<Revision, number>
+>();
+
+function archivePrevious(
+  node: ComputedNode<any>,
+  previous: PreviousOrder,
+): void {
+  if (previous instanceof Map) {
+    for (const [revision, order] of previous)
+      archiveOrder(node, revision, order);
+  } else archiveOrder(node, previous.revision, previous.order);
+}
+
+function archiveOrder(
+  node: ComputedNode<any>,
+  revision: Revision,
+  order: number,
+): void {
+  if (revision.changedAt || !revision.atomOrder) return;
+  let orders = earlierOrders.get(node);
+  if (!orders) {
+    orders = new WeakMap();
+    earlierOrders.set(node, orders);
+  }
+  orders.set(revision, order);
+  revision.atomOrder = 'archived';
+}
 
 // Older reads can invalidate a marker before a later batch. Include
 // just those that were still valid when this revision was computed.
@@ -364,6 +399,19 @@ function visit(
   let saved: OrderEdge[] | undefined;
   if ('dependencies' in node) {
     inputs = node.dependencies;
+    // Chronological writes. A later match can never move the reader earlier.
+    if (RUNTIME.earlierWrites) {
+      const orders = earlierOrders.get(node);
+      if (orders) {
+        for (const revision of RUNTIME.earlierWrites) {
+          const order = orders.get(revision);
+          if (order !== undefined) {
+            saved = [{ revision, order }];
+            break;
+          }
+        }
+      }
+    }
     const previous = node.previousOrder;
     if (previous instanceof Map) {
       for (const [revision, position] of previous) {
@@ -371,7 +419,7 @@ function visit(
           (saved ??= []).push({ revision, order: position });
       }
     } else if (previous && !expired(previous.revision, start, previous.order)) {
-      saved = [previous];
+      (saved ??= []).push(previous);
     }
   } else {
     saved = node.snapshot ?? undefined;
@@ -549,6 +597,7 @@ export class Runtime {
   batchLock: number = 0;
   private batchStart = 0;
   orderingBatch = false;
+  earlierWrites: Revision[] | undefined;
   private readonly batchQueue: BatchEntry[] = [];
 
   /**
@@ -658,6 +707,7 @@ export class Runtime {
 
   private flushBatch(): void {
     this.orderingBatch = false;
+    this.earlierWrites = undefined;
     const queue = this.batchQueue;
 
     // A former path can win even within a single write. Compare positions
@@ -748,6 +798,8 @@ function updateUpstream(root: ComputedNode<any>, active: boolean): void {
       }
     }
     if (!active) {
+      if (current.previousOrder)
+        archivePrevious(current, current.previousOrder);
       current.previousOrder = undefined;
       if (current.reads < current.dependencies.length) {
         pruneDependencies(current);
@@ -939,6 +991,16 @@ function reorderInput(
     } else if (previous && previous.revision === ref.revision) {
       ref.order = previous.order;
       observer.previousOrder = undefined;
+    }
+    if (ref.revision!.atomOrder === 'archived') {
+      const orders = earlierOrders.get(observer);
+      if (orders) {
+        const order = orders.get(ref.revision!);
+        if (order !== undefined) {
+          ref.order = order;
+          orders.delete(ref.revision!);
+        }
+      }
     }
     // Avoid creating a map for small graphs that switch inputs frequently.
     if (inputs.length === 8 && !observer.bySource) {
@@ -1277,8 +1339,13 @@ function commitAtomValue(node: AtomNode): void {
   RUNTIME.recentMasks[RUNTIME.epoch & 31] = node.inputMask;
 
   if (node.revision) {
-    if (RUNTIME.batchLock && node.revision.snapshot !== undefined) {
-      RUNTIME.orderingBatch = true;
+    if (node.revision.snapshot !== undefined) {
+      node.revision.changedBeforeRead = RUNTIME.nextOrder;
+      if (RUNTIME.batchLock) {
+        RUNTIME.orderingBatch = true;
+        if (node.revision.atomOrder === 'archived')
+          (RUNTIME.earlierWrites ??= []).push(node.revision);
+      }
     }
     node.revision.changedAt = RUNTIME.epoch;
     node.revision = undefined;
@@ -1594,6 +1661,7 @@ function resetComputed<T>(node: ComputedNode<T>): void {
   node.dependencies = NO_INPUTS;
   node.reads = 0;
   node.bySource = undefined;
+  earlierOrders.delete(node);
   node.previousOrder = undefined;
 }
 
@@ -1894,11 +1962,33 @@ function pruneDependencies(node: ComputedNode<any>): void {
       ref.slot = write;
       inputs[write++] = ref;
     } else {
-      if (ref.index >= 0) {
-        // A marker stores no pointer to its source. Keep positions for just
-        // the last group of removed inputs, never the old computations.
+      // The last subscriber detached. Preserve only the number, even for
+      // the most recent atom that still had a reverse link.
+      if (
+        ref.retired &&
+        ref.index < 0 &&
+        ref.revision === ref.source.revision
+      ) {
+        const revision = ref.revision!;
+        revision.atomOrder ??= 'recent';
+        revision.snapshot ??= null;
+        archiveOrder(node, revision, ref.order);
+      }
+      // A subscription evaluates its reader before reconnecting. Both
+      // ends may be detached. Avoid backdating a change first discovered
+      // by a lazy read or competing with an already active branch.
+      if (
+        ref.index >= 0 ||
+        (!ref.retired &&
+          RUNTIME.activeObserver &&
+          ('state' in ref.source
+            ? !node.observerRefs || !ref.source.observerRefs?.live
+            : !node.observerRefs &&
+              (ref.source.observerRefs?.live || ref.revision?.snapshot)))
+      ) {
         const revision = ref.revision!;
         if (revision === ref.source.revision && !revision.changedAt) {
+          if ('state' in ref.source) revision.atomOrder ??= 'recent';
           revision.snapshot ??= null;
           if (!removed) {
             removed = { revision, order: ref.order };
@@ -1916,7 +2006,17 @@ function pruneDependencies(node: ComputedNode<any>): void {
       node.bySource?.delete(ref.source);
     }
   }
-  if (removed || switched) node.previousOrder = removed;
+  if (removed || switched) {
+    const previous = node.previousOrder;
+    if (
+      previous &&
+      (previous instanceof Map || !previous.revision.changedAt) &&
+      node.observerRefs?.live
+    ) {
+      archivePrevious(node, previous);
+    }
+    node.previousOrder = removed;
+  }
   if (write + 1 === inputs.length) inputs.pop();
   else if (write < inputs.length) inputs.length = write;
   if (write <= 4) node.bySource = undefined;

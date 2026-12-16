@@ -58,11 +58,25 @@ notification order. Adjacent slots may still have old positions if a deferred
 effect skipped a write. A later attachment can trigger a sort, so those
 positions must reflect the actual read order.
 
-When an observed computation switches branches, it remembers the positions
-of the last group of removed inputs by revision. These markers contain no
-references to the inputs or callbacks. Returning to the same revision restores
-its position. A new revision gets a new position. The last unsubscribe clears
-the saved positions.
+On a branch switch, the reader remembers the most recent group of removed
+inputs by revision and read position. A subscription can also see a switch
+before the reader has a reverse link. This includes a new subscription when
+both the reader and the previous plain atom are disconnected. An unobserved computation
+without a saved path cannot date a change until its next read, so the
+runtime skips that path.
+
+Older plain atoms can still affect delivery after several switches or a
+new subscription. A weak index stores a number for each such pair of reader
+and unchanged atom revision. When the last reader leaves, the runtime
+removes the links and drops the recent group. Only the weak positions can
+survive disconnection. Neither key keeps the other alive. The index can
+grow while both keys remain live. Resetting the computation clears its index.
+
+A batch records writes to these revisions in chronological order, starting
+with the first such write. For each scheduled reader the first matching
+revision suffices. The runtime discards the list before resuming delivery,
+including when the action throws. Returning to an unchanged input restores
+its position. A new revision gets a fresh position.
 
 When a switch marks an intermediate computation, the last reader to leave
 saves its input revisions and numeric read positions. That reader can be a
