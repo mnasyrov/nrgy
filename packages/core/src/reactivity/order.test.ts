@@ -402,3 +402,77 @@ describe('ordering shared batch paths', () => {
     direct.destroy();
   });
 });
+
+describe('ordering across saved paths', () => {
+  it.each([128, 129])('preserves the first fork at depth %s', (depth) => {
+    const original = atom(1);
+    const left = atom(1);
+    const right = atom(1);
+    const gate = atom(true);
+    const marker = atom(1);
+    function path() {
+      let current = compute(original);
+      for (let i = 1; i < depth; i++) current = compute(current);
+      return current;
+    }
+    const a = path();
+    const b = path();
+    const first = compute(() => (gate() ? a() : left()));
+    const second = compute(() => (gate() ? b() : right()));
+    const log: string[] = [];
+    const subs = [
+      syncEffect(first, (v) => log.push('a' + v)),
+      syncEffect(second, (v) => log.push('b' + v)),
+      syncEffect(marker, (v) => log.push('m' + v)),
+    ];
+    gate.set(false);
+    log.length = 0;
+    batch(() => {
+      original.set(2);
+      marker.set(2);
+      // The new inputs arrive in reverse order. The earlier write to the
+      // old input ranks both readers by the fork at the start of the path.
+      right.set(2);
+      left.set(2);
+      for (const value of [first, second]) {
+        const node = getAtomNode(value);
+        if ('dependencies' in node) expect(node.batchPosition).toBeUndefined();
+      }
+    });
+    expect(log).toEqual(['a2', 'b2', 'm2']);
+    for (const sub of subs) sub.destroy();
+  });
+
+  it('clears shared positions before the next write in a batch', () => {
+    const gate = atom(true);
+    const old = atom(1);
+    const current = atom(1);
+    const marker = atom(1);
+    const former = compute(old);
+    const selected = compute(() => (gate() ? former() : current()));
+    const left = compute(selected);
+    const right = compute(selected);
+    const log: string[] = [];
+    const subs = [
+      syncEffect(left, (v) => log.push('a' + v)),
+      syncEffect(right, (v) => log.push('b' + v)),
+      syncEffect(marker, (v) => log.push('m' + v)),
+    ];
+    gate.set(false);
+    log.length = 0;
+    batch(() => {
+      old.set(2);
+      marker.set(2);
+      current.set(2);
+      // The queue still holds the ranked paths, but the graph no longer
+      // needs any of the visit frames from this propagation.
+      for (const value of [selected, left, right]) {
+        const node = getAtomNode(value);
+        if ('dependencies' in node) expect(node.batchPosition).toBeUndefined();
+      }
+      current.set(3);
+    });
+    expect(log).toEqual(['a3', 'b3', 'm2']);
+    for (const sub of subs) sub.destroy();
+  });
+});

@@ -79,10 +79,15 @@ Within a `batch`, a write to a former input can give an effect an earlier
 position only if a live input schedules it. The runtime compares the first
 write, then the distance from that write, then read order at the first fork.
 The runtime ranks inputs before readers on an explicit stack. Effects reached
-by one write share the best known paths to their common inputs. The runtime
-discards this table before another write can change the graph, even inside
-the same batch. Paths share their prefixes. A single
-former atom written first needs no traversal. A change before the batch
+by one write share temporary positions on live computations. The runtime
+clears these positions before any callback or subsequent write, even in the
+same batch. A former atom written first can settle the order immediately.
+The runtime follows a short, linear snapshot using only its read positions.
+At a fork or after 128 edges it uses a map to visit each remaining revision
+once and to stop at cycles. The threshold limits work on the shortcut and
+does not limit the length of a supported path.
+
+A change before the batch
 expires the saved position, even if a detached computation is first read
 after an unrelated write inside the batch.
 

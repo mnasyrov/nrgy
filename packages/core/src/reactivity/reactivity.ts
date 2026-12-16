@@ -136,6 +136,8 @@ export type ComputedNode<T> = BaseSourceNode & {
   reads: number;
   bySource: Map<Source, ObserverRef> | undefined;
   previousOrder: PreviousOrder | undefined;
+  // Scratch space for one propagation. Cleared before any user callback.
+  batchPosition: Visit | undefined;
   checkedAt: number;
   equal: ValueEqualityFn<T> | undefined;
   value: any;
@@ -230,6 +232,17 @@ function rememberActive(
   revision: Revision,
   epoch: number,
 ): void {
+  // Save the unbranched prefix directly. A saved edge stops a second
+  // visit, so this also terminates if a temporary cycle reaches the prefix.
+  while (current.dependencies.length === 1 && !current.previousOrder) {
+    const ref = current.dependencies[0];
+    const input = ref.revision!;
+    if (input.changedAt !== epoch) return;
+    revision.snapshot = [{ revision: input, order: ref.order }];
+    if ('state' in ref.source || input.snapshot) return;
+    current = ref.source;
+    revision = input;
+  }
   const pending = new Map([[revision, current]]);
   for (const [marker, node] of pending) {
     const inputs: OrderEdge[] = [];
@@ -251,24 +264,42 @@ function expired(revision: Revision, start: number, readOrder = 0): boolean {
   return firstChange(revision, readOrder) <= start;
 }
 
+// Bound speculative walks. The general traversal handles forks, cycles
+// and longer chains using a visited set.
+const LINEAR_LIMIT = 128;
+
+function includeChange(
+  first: number,
+  input: Revision,
+  readOrder: number,
+): number {
+  // An earlier write cannot consume the position of a newer reader.
+  if (
+    input.changedAt &&
+    input.changedAt < first &&
+    (input.changedBeforeRead === undefined ||
+      input.changedBeforeRead > readOrder)
+  )
+    return input.changedAt;
+  return first;
+}
+
 function firstChange(revision: Revision, readOrder: number): number {
   if (revision.cleared) return -Infinity;
   let first = revision.changedAt || Infinity;
-  const inputs = revision.snapshot;
+  let inputs = revision.snapshot;
+  let remaining = LINEAR_LIMIT;
+  while (inputs?.length === 1 && remaining-- > 0) {
+    const input = inputs[0].revision;
+    if (input.cleared) return -Infinity;
+    first = includeChange(first, input, readOrder);
+    inputs = input.snapshot;
+  }
   if (!inputs) return first;
   const pending = new Set(inputs);
   for (const { revision: input } of pending) {
     if (input.cleared) return -Infinity;
-    // A former path could already have changed before this reader
-    // joined the shared computation. That change cannot consume its slot.
-    if (
-      input.changedAt &&
-      input.changedAt < first &&
-      (input.changedBeforeRead === undefined ||
-        input.changedBeforeRead > readOrder)
-    ) {
-      first = input.changedAt;
-    }
+    first = includeChange(first, input, readOrder);
     const parents = input.snapshot;
     if (parents) for (const parent of parents) pending.add(parent);
   }
@@ -297,15 +328,28 @@ function compareBatchEntries(a: Position, b: Position): number {
 }
 
 type Vertex = ComputedNode<any> | Revision;
-type Positions = Map<Vertex, Position>;
-const UNREACHED: Position = { epoch: Infinity, path: DIRECT };
 
-type Visit = {
-  node: Vertex;
+// Only computed inputs receive a transient frame. Old revisions stay
+// independent of live nodes, even while looking up shared paths.
+class Positions {
+  private readonly live: ComputedNode<any>[] = [];
+  markers: Map<Revision, Visit> | undefined;
+
+  mark(node: ComputedNode<any>, frame: Visit): void {
+    this.live.push(node);
+    node.batchPosition = frame;
+  }
+
+  clear(): void {
+    for (const node of this.live) node.batchPosition = undefined;
+  }
+}
+
+type Visit = Position & {
   parent: Visit | undefined;
+  done: boolean;
   order: number;
   index: number;
-  best: Position;
   inputs: ObserverRef[];
   saved: OrderEdge[] | undefined;
 };
@@ -314,12 +358,10 @@ function visit(
   node: Vertex,
   parent: Visit | undefined,
   order: number,
-  epoch: number,
   start: number,
 ): Visit {
   let inputs = NO_INPUTS;
   let saved: OrderEdge[] | undefined;
-  let best = UNREACHED;
   if ('dependencies' in node) {
     inputs = node.dependencies;
     const previous = node.previousOrder;
@@ -333,16 +375,44 @@ function visit(
     }
   } else {
     saved = node.snapshot ?? undefined;
-    if (
-      !saved &&
-      !node.cleared &&
-      node.changedAt > start &&
-      node.changedAt <= epoch
-    ) {
-      best = { epoch: node.changedAt, path: DIRECT };
-    }
   }
-  return { node, parent, order, index: 0, best, inputs, saved };
+  return {
+    parent,
+    order,
+    index: 0,
+    done: false,
+    epoch: Infinity,
+    path: DIRECT,
+    inputs,
+    saved,
+  };
+}
+
+// If the former path is a chain, there is a single dispatch order to
+// compare. Save only the order numbers. A fork or a very long path uses
+// the regular traversal below, which also handles repeated vertices.
+function useSinglePath(
+  frame: Visit,
+  edge: OrderEdge,
+  epoch: number,
+  start: number,
+): boolean {
+  const orders: number[] = [];
+  let marker = edge.revision;
+  while (marker.snapshot) {
+    if (marker.snapshot.length !== 1 || orders.length === LINEAR_LIMIT)
+      return false;
+    const input = marker.snapshot[0];
+    orders.push(input.order);
+    marker = input.revision;
+    if (marker.cleared) return true;
+  }
+  if (marker.changedAt > start && marker.changedAt <= epoch) {
+    let path = DIRECT;
+    for (let i = orders.length - 1; i >= 0; i--) path = append(path, orders[i]);
+    acceptPosition(frame, marker.changedAt, path, edge.order);
+  }
+  return true;
 }
 
 function acceptPosition(
@@ -351,9 +421,13 @@ function acceptPosition(
   path: Path,
   order: number,
 ) {
-  if (epoch === Infinity || epoch > frame.best.epoch) return;
-  const candidate = { epoch, path: append(path, order) };
-  if (compareBatchEntries(candidate, frame.best) < 0) frame.best = candidate;
+  if (epoch === Infinity || epoch > frame.epoch) return;
+  if (epoch === frame.epoch && path.depth + 1 > frame.path.depth) return;
+  const candidate = append(path, order);
+  if (epoch < frame.epoch || comparePaths(candidate, frame.path) < 0) {
+    frame.epoch = epoch;
+    frame.path = candidate;
+  }
 }
 
 // Rank inputs before their readers. Only the best route to each input
@@ -363,18 +437,16 @@ function findPosition(
   source: ComputedNode<any>,
   epoch: number,
   start: number,
-  positions: Positions = new Map(),
+  positions: Positions,
 ): Position {
   let frame: Visit | undefined;
-  if (!positions.has(source)) {
-    positions.set(source, UNREACHED);
-    frame = visit(source, undefined, 0, epoch, start);
+  if (!source.batchPosition) {
+    frame = visit(source, undefined, 0, start);
+    positions.mark(source, frame);
   }
   while (frame) {
     const { inputs, saved } = frame;
     const index = frame.index++;
-    let child: Vertex;
-    let order: number;
     if (index < inputs.length) {
       const ref = inputs[index];
       if ('state' in ref.source) {
@@ -382,35 +454,48 @@ function findPosition(
           acceptPosition(frame, epoch, DIRECT, ref.order);
         continue;
       }
-      child = ref.source;
-      order = ref.order;
+      const known = ref.source.batchPosition;
+      if (known) {
+        if (known.done)
+          acceptPosition(frame, known.epoch, known.path, ref.order);
+        continue;
+      }
+      frame = visit(ref.source, frame, ref.order, start);
+      positions.mark(ref.source, frame);
     } else if (saved && index - inputs.length < saved.length) {
       const edge = saved[index - inputs.length];
       if (edge.revision.cleared) continue;
-      child = edge.revision;
-      order = edge.order;
+      if (!edge.revision.snapshot) {
+        const changedAt = edge.revision.changedAt;
+        if (changedAt > start && changedAt <= epoch)
+          acceptPosition(frame, changedAt, DIRECT, edge.order);
+        continue;
+      }
+      // Try the linear shortcut only when crossing from a live input to a
+      // snapshot. A long or branching snapshot always uses the shared map.
+      if (
+        inputs !== NO_INPUTS &&
+        edge.revision.snapshot.length === 1 &&
+        useSinglePath(frame, edge, epoch, start)
+      )
+        continue;
+      const known = positions.markers?.get(edge.revision);
+      if (known) {
+        if (known.done)
+          acceptPosition(frame, known.epoch, known.path, edge.order);
+        continue;
+      }
+      frame = visit(edge.revision, frame, edge.order, start);
+      (positions.markers ??= new Map()).set(edge.revision, frame);
     } else {
-      positions.set(frame.node, frame.best);
+      frame.done = true;
       if (frame.parent)
-        acceptPosition(
-          frame.parent,
-          frame.best.epoch,
-          frame.best.path,
-          frame.order,
-        );
+        acceptPosition(frame.parent, frame.epoch, frame.path, frame.order);
       frame = frame.parent;
-      continue;
-    }
-    const known = positions.get(child);
-    if (known) {
-      acceptPosition(frame, known.epoch, known.path, order);
-    } else {
-      positions.set(child, UNREACHED);
-      frame = visit(child, frame, order, epoch, start);
     }
   }
-  const position = positions.get(source)!;
-  return position === UNREACHED ? { epoch, path: DIRECT } : position;
+  const position = source.batchPosition!;
+  return position.epoch === Infinity ? { epoch, path: DIRECT } : position;
 }
 
 // Each queue must be resumed or flushed even if an earlier one throws.
@@ -560,7 +645,13 @@ export class Runtime {
         });
         return;
       }
-      const position = findPosition(source, epoch, this.batchStart, positions);
+      const work = positions ?? new Positions();
+      let position: Position;
+      try {
+        position = findPosition(source, epoch, this.batchStart, work);
+      } finally {
+        if (!positions) work.clear();
+      }
       queue.push({ node, epoch: position.epoch, path: position.path });
     }
   }
@@ -1382,9 +1473,13 @@ function propagateBranches(first: Observers, batchRoot: boolean): void {
   if (RUNTIME.orderingBatch) {
     // A read or another write inside the batch can rebuild the graph.
     // Share positions only for siblings reached by this propagation.
-    const positions: Positions = new Map();
-    for (const effect of effectQueue)
-      RUNTIME.queueBatchEffect(effect, positions);
+    const positions = new Positions();
+    try {
+      for (const effect of effectQueue)
+        RUNTIME.queueBatchEffect(effect, positions);
+    } finally {
+      positions.clear();
+    }
     return;
   }
 
@@ -1440,6 +1535,7 @@ export const compute: ComputeFn = function <T>(
     reads: 0,
     bySource: undefined,
     previousOrder: undefined,
+    batchPosition: undefined,
     equal: options?.equal,
     id: RUNTIME.nextId++,
     label: options?.label,
