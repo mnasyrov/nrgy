@@ -89,6 +89,15 @@ would retain a growing chain of discarded positions. When a write already
 consumed a former position, the snapshot keeps just the first change time
 and its read order. This prevents the next batch from reusing that position.
 
+Outside a batch, a write to a marked atom can reach an effect through a
+longer path than on its first read. If several effects are ready, the runtime
+compares their current paths and the former direct reads of that atom only.
+It shares the traversal across siblings and clears the temporary positions
+before scheduling. Other detached paths do not establish a priority for
+this write. This comparison does not move effects already in the deferred
+queue. When callbacks depend on each other, coordinate them explicitly or
+combine their inputs into a single effect.
+
 Within a `batch`, a write to a former input can give an effect an earlier
 position only if a live input schedules it. The runtime compares the first
 write, then the distance from that write, then read order at the first fork.

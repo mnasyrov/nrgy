@@ -709,3 +709,80 @@ describe('positions during subscription', () => {
     deep.destroy();
   });
 });
+
+describe.each([true, false])('single-write order (sync = %s)', (sync) => {
+  it.each([
+    0, 2,
+  ])('preserves a former path below a fork with %s intermediate readers', (depth) => {
+    const source = atom(1);
+    const temp = atom(1);
+    const gate = atom(0);
+    const shared = compute(source);
+    let selected = compute(() =>
+      gate() === 0 ? source() : gate() === 1 ? temp() : shared(),
+    );
+    let sibling = shared;
+    for (let i = 0; i < depth; i++) {
+      selected = compute(selected);
+      sibling = compute(sibling);
+    }
+    const log: string[] = [];
+    const reader = effect(selected, (v) => log.push('reader' + v), { sync });
+    const other = effect(
+      sibling,
+      (v) => {
+        log.push('sibling' + v);
+        if (v === 2) reader.destroy();
+      },
+      { sync },
+    );
+    runEffects();
+    gate.set(1);
+    runEffects();
+    gate.set(2);
+    runEffects();
+    log.length = 0;
+    source.set(2);
+    runEffects();
+    expect(log).toEqual(['reader2', 'sibling2']);
+    reader.destroy();
+    other.destroy();
+  });
+
+  it.each([
+    true,
+    false,
+  ])('compares first read positions after several switches (reader first = %s)', (readerFirst) => {
+    const source = atom(1);
+    const inputs = [source, atom(1), atom(1), compute(compute(source))];
+    const index = atom(0);
+    const selected = compute(() => inputs[index()]());
+    const sibling = compute(source);
+    const log: string[] = [];
+    const subscribe = () =>
+      effect(selected, (v) => log.push('reader' + v), { sync });
+    const observe = () =>
+      effect(
+        sibling,
+        (v) => {
+          log.push('sibling' + v);
+          if (v === 2) reader.destroy();
+        },
+        { sync },
+      );
+    const first = readerFirst ? subscribe() : observe();
+    const reader = readerFirst ? first : subscribe();
+    const other = readerFirst ? observe() : first;
+    runEffects();
+    for (let i = 1; i < inputs.length; i++) {
+      index.set(i);
+      runEffects();
+    }
+    log.length = 0;
+    source.set(2);
+    runEffects();
+    expect(log).toEqual(readerFirst ? ['reader2', 'sibling2'] : ['sibling2']);
+    reader.destroy();
+    other.destroy();
+  });
+});

@@ -389,15 +389,38 @@ type Visit = Position & {
   saved: OrderEdge[] | undefined;
 };
 
+function formerAtomOrder(
+  reader: ComputedNode<any>,
+  revision: Revision,
+): number | undefined {
+  const last = reader.previousOrder;
+  if (last instanceof Map) {
+    const order = last.get(revision);
+    if (order !== undefined) return order;
+  } else if (last?.revision === revision) return last.order;
+  if (revision.atomOrder === 'archived')
+    return earlierOrders.get(reader)?.get(revision);
+  return undefined;
+}
+
 function visit(
   node: Vertex,
   parent: Visit | undefined,
   order: number,
   start: number,
+  singleWrite?: Revision,
 ): Visit {
   let inputs = NO_INPUTS;
   let saved: OrderEdge[] | undefined;
-  if ('dependencies' in node) {
+  if (!('dependencies' in node)) {
+    saved = node.snapshot ?? undefined;
+  } else if (singleWrite) {
+    // A former direct path is already the shortest possible path. Do
+    // not infer a single write's position from unrelated snapshots.
+    const prior = formerAtomOrder(node, singleWrite);
+    if (prior === undefined) inputs = node.dependencies;
+    else saved = [{ revision: singleWrite, order: prior }];
+  } else {
     inputs = node.dependencies;
     // Chronological writes. A later match can never move the reader earlier.
     if (RUNTIME.earlierWrites) {
@@ -421,8 +444,6 @@ function visit(
     } else if (previous && !expired(previous.revision, start, previous.order)) {
       (saved ??= []).push(previous);
     }
-  } else {
-    saved = node.snapshot ?? undefined;
   }
   return {
     parent,
@@ -486,10 +507,11 @@ function findPosition(
   epoch: number,
   start: number,
   positions: Positions,
+  singleWrite?: Revision,
 ): Position {
   let frame: Visit | undefined;
   if (!source.batchPosition) {
-    frame = visit(source, undefined, 0, start);
+    frame = visit(source, undefined, 0, start, singleWrite);
     positions.mark(source, frame);
   }
   while (frame) {
@@ -508,7 +530,7 @@ function findPosition(
           acceptPosition(frame, known.epoch, known.path, ref.order);
         continue;
       }
-      frame = visit(ref.source, frame, ref.order, start);
+      frame = visit(ref.source, frame, ref.order, start, singleWrite);
       positions.mark(ref.source, frame);
     } else if (saved && index - inputs.length < saved.length) {
       const edge = saved[index - inputs.length];
@@ -1338,16 +1360,17 @@ function commitAtomValue(node: AtomNode): void {
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
   RUNTIME.recentMasks[RUNTIME.epoch & 31] = node.inputMask;
 
-  if (node.revision) {
-    if (node.revision.snapshot !== undefined) {
-      node.revision.changedBeforeRead = RUNTIME.nextOrder;
+  const revision = node.revision;
+  if (revision) {
+    if (revision.snapshot !== undefined) {
+      revision.changedBeforeRead = RUNTIME.nextOrder;
       if (RUNTIME.batchLock) {
         RUNTIME.orderingBatch = true;
-        if (node.revision.atomOrder === 'archived')
-          (RUNTIME.earlierWrites ??= []).push(node.revision);
+        if (revision.atomOrder === 'archived')
+          (RUNTIME.earlierWrites ??= []).push(revision);
       }
     }
-    node.revision.changedAt = RUNTIME.epoch;
+    revision.changedAt = RUNTIME.epoch;
     node.revision = undefined;
   }
 
@@ -1359,7 +1382,7 @@ function commitAtomValue(node: AtomNode): void {
     return;
   }
 
-  propagateAtomChanges(node);
+  propagateAtomChanges(node, revision);
 }
 
 // Collect one producer at a time. Worklist traversal and scanning a wide
@@ -1468,11 +1491,16 @@ function notifyMixedPair(
 }
 
 // Notify all observers of this producer that its value is changed
-function propagateAtomChanges(sourceNode: AtomNode): void {
+function propagateAtomChanges(
+  sourceNode: AtomNode,
+  revision: Revision | undefined,
+): void {
   // Avoid queues while propagation has only one path to effects.
   let list = sourceNode.observerRefs;
   while (list) {
     if (list.items.length !== 1) {
+      // A direct effect below the root can have a sibling with a shorter
+      // former path. Defer the pair to the same ranking as a wider fork.
       if (list.items.length === 2 && list.live === 2) {
         const first = list.items[0]!.node;
         const second = list.items[1]!.node;
@@ -1483,11 +1511,15 @@ function propagateAtomChanges(sourceNode: AtomNode): void {
               list = join.observerRefs;
               continue;
             }
-          } else if (notifyMixedPair(list, second, first)) {
+          } else if (
+            (!revision?.atomOrder || list === sourceNode.observerRefs) &&
+            notifyMixedPair(list, second, first)
+          ) {
             return;
           }
         } else if (
           second.type === NODE_TYPE_COMPUTED &&
+          (!revision?.atomOrder || list === sourceNode.observerRefs) &&
           notifyMixedPair(list, first, second)
         ) {
           return;
@@ -1496,6 +1528,7 @@ function propagateAtomChanges(sourceNode: AtomNode): void {
       propagateBranches(
         list,
         RUNTIME.batchLock > 0 && list === sourceNode.observerRefs,
+        revision,
       );
       return;
     }
@@ -1511,7 +1544,40 @@ function propagateAtomChanges(sourceNode: AtomNode): void {
   }
 }
 
-function propagateBranches(first: Observers, batchRoot: boolean): void {
+// Only siblings reached by the live graph are eligible. Use the same
+// breadth-first comparison as a batch, restricted to the written atom.
+function orderSiblings(queue: EffectNode<any>[], revision: Revision): void {
+  const positions = new Positions();
+  const epoch = revision.changedAt;
+  try {
+    const rank = (node: EffectNode<any>) => {
+      const source = node.ref!.source;
+      return 'state' in source
+        ? DIRECT
+        : findPosition(source, epoch, epoch - 1, positions, revision).path;
+    };
+    if (queue.length === 2) {
+      const first = queue[0],
+        second = queue[1];
+      if (comparePaths(rank(first), rank(second)) > 0) {
+        queue[0] = second;
+        queue[1] = first;
+      }
+      return;
+    }
+    const ranked = queue.map((node) => ({ node, path: rank(node) }));
+    ranked.sort((a, b) => comparePaths(a.path, b.path));
+    for (let i = 0; i < queue.length; i++) queue[i] = ranked[i].node;
+  } finally {
+    positions.clear();
+  }
+}
+
+function propagateBranches(
+  first: Observers,
+  batchRoot: boolean,
+  revision: Revision | undefined,
+): void {
   // Reentrant propagation is possible when effects update other atoms while
   // the current notification pass is still running, so each pass needs its own queues.
   const effectQueue: EffectNode<any>[] = [];
@@ -1549,6 +1615,9 @@ function propagateBranches(first: Observers, batchRoot: boolean): void {
     }
     return;
   }
+
+  if (effectQueue.length > 1 && !RUNTIME.batchLock && revision?.atomOrder)
+    orderSiblings(effectQueue, revision);
 
   // All effects are now dirty. Nested writes cannot enqueue pending siblings twice.
   let i = 0;
@@ -1982,7 +2051,9 @@ function pruneDependencies(node: ComputedNode<any>): void {
         (!ref.retired &&
           RUNTIME.activeObserver &&
           ('state' in ref.source
-            ? !node.observerRefs || !ref.source.observerRefs?.live
+            ? !node.observerRefs ||
+              !ref.source.observerRefs?.live ||
+              RUNTIME.activeObserver.type === NODE_TYPE_EFFECT
             : !node.observerRefs &&
               (ref.source.observerRefs?.live || ref.revision?.snapshot)))
       ) {
@@ -2008,11 +2079,7 @@ function pruneDependencies(node: ComputedNode<any>): void {
   }
   if (removed || switched) {
     const previous = node.previousOrder;
-    if (
-      previous &&
-      (previous instanceof Map || !previous.revision.changedAt) &&
-      node.observerRefs?.live
-    ) {
+    if (previous && (previous instanceof Map || !previous.revision.changedAt)) {
       archivePrevious(node, previous);
     }
     node.previousOrder = removed;
