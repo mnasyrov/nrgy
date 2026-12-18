@@ -86,6 +86,26 @@ Use `batch()` when:
 - observers should only see the final consistent state
 - multiple writes would otherwise trigger redundant reactions
 
+### Notification order
+
+Nested batches share the outer batch. Writes are immediately readable.
+Effects wait until the outer action exits, even if it throws. Changes are
+not rolled back. Synchronous effects resume first. Deferred effects run
+when their queue drains, either automatically or via `runEffects()` after
+the batch.
+
+- Within each queue, pending effects keep their place. Repeated writes
+  coalesce until delivery. The effect reads the current value when it runs.
+  A callback can cancel a pending effect or make another write.
+- With unchanged dependencies, independent writes are delivered in the
+  order they first scheduled their readers. For a single write, direct
+  subscriptions to that atom run in subscription order before derived
+  readers in the same queue.
+- After a branch switch, an earlier read of a former input can affect
+  priority. The exact relative order of independent dynamic branches is
+  unspecified. If one operation must precede another, use a single effect
+  or coordinate the operations explicitly.
+
 ## Scheduling
 
 This is a key design choice: effects are not all treated as immediate
