@@ -352,6 +352,32 @@ function firstChange(revision: Revision, readOrder: number): number {
     inputs = input.snapshot;
   }
   if (!inputs) return first;
+  if (remaining <= 0) return firstChangeInGraph(inputs, first, readOrder);
+
+  // A fork often has only linear branches. Share the remaining budget
+  // across them so repeated inputs cannot multiply the speculative work.
+  for (let i = 0; i < inputs.length; i++) {
+    let input = inputs[i].revision;
+    while (true) {
+      if (input.cleared) return -Infinity;
+      first = includeChange(first, input, readOrder);
+      const parents = input.snapshot;
+      if (!parents) break;
+      if (parents.length !== 1 || remaining-- <= 0)
+        return firstChangeInGraph(inputs, first, readOrder);
+      input = parents[0].revision;
+    }
+  }
+  return first;
+}
+
+// Revisit the fork with cycle detection. Taking the minimum again for
+// the already inspected prefix leaves the first change unchanged.
+function firstChangeInGraph(
+  inputs: OrderEdge[],
+  first: number,
+  readOrder: number,
+): number {
   const pending = new Set(inputs);
   for (const { revision: input } of pending) {
     if (input.cleared) return -Infinity;
@@ -389,6 +415,11 @@ type Vertex = ComputedNode<any> | Revision;
 // independent of live nodes, even while looking up shared paths.
 class Positions {
   private readonly live: ComputedNode<any>[] = [];
+  // Siblings can share the same former chain but have different final
+  // edges. Keep only the last successful prefix for this one write.
+  chainRevision: Revision | undefined;
+  chainEpoch = 0;
+  chainPath = DIRECT;
   markers: Map<Revision, Visit> | undefined;
 
   mark(node: ComputedNode<any>, frame: Visit): void {
@@ -486,7 +517,17 @@ function useSinglePath(
   edge: OrderEdge,
   epoch: number,
   start: number,
+  positions: Positions,
 ): boolean {
+  if (positions.chainRevision === edge.revision) {
+    acceptPosition(
+      frame,
+      positions.chainEpoch,
+      positions.chainPath,
+      edge.order,
+    );
+    return true;
+  }
   const orders: number[] = [];
   let marker = edge.revision;
   while (marker.snapshot) {
@@ -500,6 +541,9 @@ function useSinglePath(
   if (marker.changedAt > start && marker.changedAt <= epoch) {
     let path = DIRECT;
     for (let i = orders.length - 1; i >= 0; i--) path = append(path, orders[i]);
+    positions.chainRevision = edge.revision;
+    positions.chainEpoch = marker.changedAt;
+    positions.chainPath = path;
     acceptPosition(frame, marker.changedAt, path, edge.order);
   }
   return true;
@@ -567,7 +611,7 @@ function findPosition(
       if (
         inputs !== NO_INPUTS &&
         edge.revision.snapshot.length === 1 &&
-        useSinglePath(frame, edge, epoch, start)
+        useSinglePath(frame, edge, epoch, start, positions)
       )
         continue;
       const known = positions.markers?.get(edge.revision);
@@ -989,7 +1033,8 @@ function recordRead(ref: ObserverRef, source: Source): void {
 
   // A nonnegative reverse index belongs to a live observer list.
   const list = source.observerRefs!;
-  if (index < list.lastRead) {
+  // The first inversion already invalidated any route through this list.
+  if (index < list.lastRead && !list.unordered) {
     list.unordered = true;
     forgetTraversals(list);
   }

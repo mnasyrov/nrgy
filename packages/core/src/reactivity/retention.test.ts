@@ -45,6 +45,109 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
     }
   });
 
+  it('refreshes all read positions while a sort is pending', () => {
+    const source = atom(0);
+    const head = compute(source);
+    const readers = Array.from({ length: 5 }, () => compute(head));
+    const log: number[] = [];
+    const subs = readers.map((reader, i) =>
+      effect(reader, () => log.push(i), { sync }),
+    );
+    runEffects();
+    for (let i = 1; i <= 40; i++) {
+      batch(() => source.set(i));
+      runEffects();
+    }
+    const order = [3, 1, 4, 2, 0];
+    batch(() => {
+      source.set(41);
+      for (const i of order) expect(readers[i]()).toBe(41);
+    });
+    runEffects();
+    log.length = 0;
+    source.set(42);
+    runEffects();
+    expect(log).toEqual(order);
+    for (const sub of subs) sub.destroy();
+    for (const input of [source, head, ...readers]) expectObservers(input);
+  });
+
+  it('shares a former chain without sharing the last read position', () => {
+    const gate = atom(true);
+    const root = atom(0);
+    const other = atom(0);
+    const former = compute(compute(root));
+    const x = compute(() => (gate() ? former() : other()));
+    const y = compute(() => (gate() ? former() : other()));
+    const log: string[] = [];
+    const first = effect(x, (v) => log.push('x' + v), { sync });
+    const second = effect(y, (v) => log.push('y' + v), { sync });
+    runEffects();
+    // The current path reaches y first. The former path reached x first.
+    batch(() => {
+      gate.set(false);
+      y();
+    });
+    runEffects();
+    expectObservers(former);
+    log.length = 0;
+    batch(() => {
+      root.set(1);
+      other.set(2);
+      // Read y first again to establish the order for the next write.
+      y();
+    });
+    runEffects();
+    expect(log).toEqual(['x2', 'y2']);
+    // The former position was consumed by the first batch.
+    batch(() => other.set(3));
+    runEffects();
+    expect(log).toEqual(['x2', 'y2', 'y3', 'x3']);
+    first.destroy();
+    second.destroy();
+    for (const input of [gate, root, other, former, x, y])
+      expectObservers(input);
+  });
+
+  it.each([
+    false,
+    true,
+  ])('checks every former input before cancellation (expired = %s)', (expired) => {
+    const gate = atom(true);
+    const a = atom(1);
+    const b = atom(1);
+    const other = atom(2);
+    const left = compute(a);
+    const right = compute(compute(b));
+    const former = compute(() => left() + right());
+    const current = compute(() => (gate() ? former() : other()));
+    const log: string[] = [];
+    const reader = effect(current, (v) => log.push('current' + v), { sync });
+    const direct = effect(
+      other,
+      (v) => {
+        log.push('direct' + v);
+        if (v === 3) reader.destroy();
+      },
+      { sync },
+    );
+    runEffects();
+    gate.set(false);
+    runEffects();
+    expectObservers(former);
+    log.length = 0;
+    if (expired) b.set(2);
+    batch(() => {
+      a.set(2);
+      other.set(3);
+    });
+    runEffects();
+    expect(log).toEqual(expired ? ['direct3'] : ['current3', 'direct3']);
+    direct.destroy();
+    for (const input of [gate, a, b, left, right, former, current, other])
+      expectObservers(input);
+  });
+
   it('refreshes both warmed routes when a shared branch gains a reader', () => {
     const a = atom(0);
     const b = atom(0);

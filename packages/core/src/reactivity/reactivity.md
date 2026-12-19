@@ -92,6 +92,8 @@ When a reader observes a new input revision, it gets a fresh position in
 notification order. Adjacent slots may still have old positions if a deferred
 effect skipped a write. A later attachment can trigger a sort, so those
 positions must reflect the actual read order.
+The first out-of-order read invalidates cached routes through the list.
+Later reads still update their positions while the list awaits sorting.
 
 On a branch switch, the reader remembers the most recent group of removed
 inputs by revision and read position. A subscription can also see a switch
@@ -141,13 +143,18 @@ by one write share temporary positions on live computations. The runtime
 clears these positions before any callback or subsequent write, even in the
 same batch. A former atom written first can settle the order immediately.
 The runtime follows a short, linear snapshot using only its read positions.
+For siblings that share a former chain, the runtime reuses the last path
+found during this write. Each reader adds its own final position.
 At a fork or after 128 edges it uses a map to visit each remaining revision
 once and to stop at cycles. The threshold limits work on the shortcut and
 does not limit the length of a supported path.
 
 A change before the batch
 expires the saved position, even if a detached computation is first read
-after an unrelated write inside the batch.
+after an unrelated write inside the batch. To check for expiration, the
+runtime can scan one fork with short linear branches without allocating
+a set. All branches share a budget of 128 steps. At a nested fork or
+when the budget runs out, a `Set` tracks visited edges.
 
 An earlier change to a shared computation cannot consume a position that
 a reader acquired later. When a cached branch returns, the first change
