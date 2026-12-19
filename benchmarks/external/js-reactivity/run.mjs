@@ -81,8 +81,12 @@ export function benchmarkArgs(opt) {
   return args;
 }
 
-function getBaseline() {
-  const dir = join(root, 'benchmarks/node_modules/nrgy-baseline');
+// SHA-256 of package/dist/index.js from the npm tarball whose SHA-512
+// matches benchmarks/package-lock.json. Local builds can share its version.
+const releaseSha256 =
+  'bfa6a3cc066e3c088a8db5231c937a2ba5aba8d09a3d5c7eb1b787598b503d0a';
+
+export function getBaseline(dir) {
   const setup = 'Install the release with npm ci --prefix benchmarks';
   assert(existsSync(join(dir, 'dist/index.js')), setup);
   const { name, version } = json(join(dir, 'package.json'));
@@ -91,6 +95,11 @@ function getBaseline() {
     'node_modules/nrgy-baseline'
   ];
   assert.equal(version, expected.version, setup);
+  assert.equal(
+    hashFile(join(dir, 'dist/index.js')),
+    releaseSha256,
+    'Installed nrgy-baseline does not match the published ESM. ' + setup,
+  );
   return { dir, version };
 }
 
@@ -128,7 +137,7 @@ function packageCore(work, out, base) {
   for (const p of ['package.json', 'dist'])
     cpSync(join(base.dir, p), join(release, p), { recursive: true });
   const hashes = {
-    '@nrgyjs/core': hashFile(join(release, 'dist/index.js')),
+    '@nrgyjs/core': releaseSha256,
     'nrgy-dev': hashFile(join(local, 'dist/index.js')),
   };
   assert.equal(
@@ -182,7 +191,7 @@ function build(work, bin, hashes) {
 }
 
 function benchmark(opt) {
-  const base = getBaseline();
+  const base = getBaseline(join(root, 'benchmarks/node_modules/nrgy-baseline'));
   withWorkspace((work, bin) => {
     const reports = join(artifacts, 'reports');
     mkdirSync(reports, { recursive: true });

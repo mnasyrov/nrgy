@@ -100,6 +100,13 @@ The adapter uses Nrgy `batch` for writes and runs graph setup immediately so
 CellX notifications stay within the timed operation. It destroys effects on
 cleanup and propagates computation errors.
 
+Before fetching or building, the runner compares the installed release ESM
+against `releaseSha256` in [run.mjs](run.mjs). When changing the baseline,
+update its npm alias and lockfile first. Download the tarball listed in
+`benchmarks/package-lock.json`, verify that its SHA-512 matches `integrity`,
+then take the SHA-256 of `package/dist/index.js` from that tarball. Update the
+pin, documented version and same-version substitution test together.
+
 When updating the pin, review the upstream workloads, registry, dependency
 versions and timers. Update the revision and lockfile checksum in
 [upstream.mjs](upstream.mjs), the links below and any affected adapter or

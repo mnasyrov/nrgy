@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { benchmarkArgs, options, verifyInputs } from './run.mjs';
+import { benchmarkArgs, getBaseline, options, verifyInputs } from './run.mjs';
 import { artifacts, exportRevision, read, sha256 } from './upstream.mjs';
 
 test('defaults to the Nrgy pair and lets upstream select its standard engines', () => {
@@ -39,6 +39,17 @@ test('defaults to the Nrgy pair and lets upstream select its standard engines', 
   ]) {
     assert.throws(() => options(invalid));
   }
+});
+
+test('rejects a local build presented as the npm release with the same version', (t) => {
+  mkdirSync(artifacts, { recursive: true });
+  const dir = mkdtempSync(join(artifacts, 'baseline-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'dist'));
+  const pkg = { name: '@nrgyjs/core', version: '2.0.0' };
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+  writeFileSync(join(dir, 'dist/index.js'), 'export const local = true;');
+  assert.throws(() => getBaseline(dir), /does not match the published ESM/);
 });
 
 test('requires one exact ESM input for each Nrgy package, even for equal version numbers', () => {
