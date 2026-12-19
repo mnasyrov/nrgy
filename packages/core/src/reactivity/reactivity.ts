@@ -57,10 +57,10 @@ export type ObserverRef = {
   source: Source;
   index: number;
   // Effects compare the source's public value version in runEffect.
-  revision: Revision | undefined;
+  revision?: Revision | undefined;
   // Position in the reader's inputs. index is the reverse position at source.
-  slot: number;
-  retired: boolean;
+  slot?: number;
+  retired?: boolean;
   order: number;
 };
 
@@ -84,12 +84,17 @@ type PreviousOrder =
   | Map<Revision, number>;
 
 type Source = AtomNode | ComputedNode<any>;
+const UNORDERED = 1;
+const EFFECT_STEP = 2;
 type Observers = {
   items: (ObserverRef | undefined)[];
   live: number;
   lastOrder: number;
-  unordered: boolean;
+  // Each active effect contributes EFFECT_STEP. The low bit tracks order.
+  // Keep this a number rather than truncating the observer count to 32 bits.
+  flags: number;
   lastRead: number;
+  nextList?: Observers;
 };
 
 /** @internal */
@@ -163,6 +168,10 @@ export type EffectNode<T> = {
   id: number;
   label: string | undefined;
   ref: ObserverRef | undefined;
+  node?: EffectNode<any>;
+  source?: Source;
+  index?: number;
+  order?: number;
   action: EffectCallback<T> | undefined;
   dirty: boolean;
   isDestroyed: boolean;
@@ -860,8 +869,10 @@ function connect(ref: ObserverRef): void {
 
 function disconnect(ref: ObserverRef): void {
   const root = detach(ref);
-  if (!root) return;
+  if (root) releaseRoot(root);
+}
 
+function releaseRoot(root: ComputedNode<any>): void {
   // A private computation often has just one input and no saved order.
   // Keep its forward edge for lazy reads, but release the reverse edge.
   if (
@@ -926,12 +937,14 @@ function attach(ref: ObserverRef): ComputedNode<any> | undefined {
       items: [ref],
       live: 1,
       lastOrder: ref.order,
-      unordered: false,
       lastRead: 0,
+      flags: 0,
+      nextList: undefined,
     };
     source.observerRefs = list;
   } else {
-    if (list.live && ref.order < list.lastOrder) list.unordered = true;
+    if (list.live && ref.order < list.lastOrder && !(list.flags & UNORDERED))
+      list.flags += UNORDERED;
     list.lastOrder = ref.order;
     list.lastRead = ref.index = list.items.length;
     list.items.push(ref);
@@ -967,7 +980,7 @@ function restoreOrder(list: Observers): void {
     for (let i = 0; i < items.length; i++) items[i]!.index = i;
   }
   list.lastOrder = list.items[list.items.length - 1]?.order ?? 0;
-  list.unordered = false;
+  list.flags -= UNORDERED;
 }
 
 function detach(ref: ObserverRef): ComputedNode<any> | undefined {
@@ -980,6 +993,7 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
   forgetTraversals(list);
   const items = list.items;
   ref.index = -1;
+
   if (--list.live === 0) {
     // Compaction guarantees that the last reader owns the only slot.
     // Keep the empty list to distinguish a former reader from a cold one.
@@ -987,6 +1001,36 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
     return 'dependencies' in source ? source : undefined;
   }
 
+  removeSlot(list, index);
+  return undefined;
+}
+
+// Take the count and the slot from the same, still attached list.
+function removeEffect(ref: ObserverRef): void {
+  const index = ref.index;
+  if (index < 0) return;
+  const source = ref.source;
+  // takeObservers resets the reverse index before invoking user code.
+  const list = source.observerRefs!;
+  if (traversals) forgetTraversals(list);
+  ref.index = -1;
+  if (--list.live) {
+    list.flags -= EFFECT_STEP;
+    const items = list.items;
+    const length = items.length;
+    if (length > 16 && index + 1 < length) {
+      items[index] = undefined;
+      if (list.live * 2 <= length) compactObservers(list);
+    } else removeSlot(list, index);
+    return;
+  }
+  list.flags = 0;
+  list.items.pop();
+  if ('dependencies' in source) releaseRoot(source);
+}
+
+function removeSlot(list: Observers, index: number): void {
+  const items = list.items;
   const length = items.length;
   if (index === length - 1) {
     items.pop();
@@ -1002,12 +1046,11 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
     items[index] = undefined;
   }
 
-  if (list.live * 2 <= items.length) compactObservers(list);
-  return undefined;
+  if (list.live * (list.live <= 32 ? 2 : 4) <= items.length)
+    compactObservers(list);
 }
 
-// Preserve notification order. Moving entries only when at least half
-// the slots are free keeps the total cost of removing all readers linear.
+// Preserve notification order. Rebuilds are spaced geometrically.
 function compactObservers(list: Observers): void {
   const items = list.items;
   const gaps = items.length - list.live;
@@ -1016,12 +1059,9 @@ function compactObservers(list: Observers): void {
 
   // Removing readers in subscription order leaves a contiguous suffix.
   if (read === gaps) {
-    for (let i = 0; i < list.live; i++) {
-      const entry = items[i + gaps]!;
-      items[i] = entry;
-      entry.index = i;
-    }
-    items.length = list.live;
+    const dense = items.slice(gaps);
+    list.items = dense;
+    for (let i = 0; i < dense.length; i++) dense[i]!.index = i;
     return;
   }
 
@@ -1038,21 +1078,20 @@ function compactObservers(list: Observers): void {
 
 // A computation may return a mutated object with the same identity.
 // Its dependents still need to re-read it, even if its effects are silent.
-// Reserve the order field before a branch switch can mark a revision.
+// Add order metadata when the branch switches.
 function revisionOf(source: Source): Revision {
   return (source.revision ??= {
     changedAt: 0,
     snapshot: undefined,
-    atomOrder: undefined,
   });
 }
 
-function createRef(source: Source, node: ObserverNode): ObserverRef {
+function createRef(source: Source, node: ComputedNode<any>): ObserverRef {
   return {
     node,
     source,
     index: -1,
-    revision: node.type === NODE_TYPE_COMPUTED ? revisionOf(source) : undefined,
+    revision: revisionOf(source),
     slot: -1,
     retired: false,
     order: RUNTIME.nextOrder++,
@@ -1071,8 +1110,8 @@ function recordRead(ref: ObserverRef, source: Source): void {
   // A nonnegative reverse index belongs to a live observer list.
   const list = source.observerRefs!;
   // The first inversion already invalidated any route through this list.
-  if (index < list.lastRead && !list.unordered) {
-    list.unordered = true;
+  if (index < list.lastRead && !(list.flags & UNORDERED)) {
+    list.flags += UNORDERED;
     forgetTraversals(list);
   }
   list.lastRead = index;
@@ -1109,9 +1148,9 @@ function reorderInput(
     ref = findInput(observer, source);
   }
   if (ref) {
-    if (ref.slot < pos) return undefined;
+    if (ref.slot! < pos) return undefined;
     const displaced = inputs[pos];
-    inputs[ref.slot] = displaced;
+    inputs[ref.slot!] = displaced;
     displaced.slot = ref.slot;
     inputs[pos] = ref;
   } else {
@@ -1195,9 +1234,17 @@ function registerEffect(source: Source, observer: EffectNode<any>): void {
     return;
   }
   // Array inputs have already been combined into one source by effect().
-  const ref = createRef(source, observer);
+  // Each effect owns just one edge, active only between registration and removal.
+  observer.node = observer;
+  observer.source = source;
+  observer.order = RUNTIME.nextOrder++;
+  const ref = observer as EffectNode<any> & ObserverRef;
   observer.ref = ref;
-  connect(ref);
+  // Count effects only when their single edge is attached or removed.
+  const root = attach(ref);
+  // Commit the counter before traversing upstream, even if activation fails.
+  source.observerRefs!.flags += EFFECT_STEP;
+  if (root) updateUpstream(root, true);
 }
 
 /**
@@ -1320,13 +1367,13 @@ function takeObservers(
   // Detach the list before callbacks can remove siblings during teardown.
   forgetTraversals(list);
   sourceNode.observerRefs = undefined;
-  if (list.unordered) restoreOrder(list);
+  if (list.flags & UNORDERED) restoreOrder(list);
   // Snapshot membership before the first onDestroy can update a sibling.
   for (let i = 0; i < list.items.length; i++) {
     const ref = list.items[i];
     if (!ref) continue;
     ref.index = -1;
-    if (ref.retired && ref.node.type === NODE_TYPE_COMPUTED) {
+    if (ref.node.type === NODE_TYPE_COMPUTED && ref.retired) {
       list.items[i] = undefined;
       pruneDependencies(ref.node);
     }
@@ -1338,7 +1385,7 @@ function takeObservers(
     if (ref) pending.push(ref);
   }
   list.items.length = 0;
-  list.live = 0;
+  list.live = list.flags = 0;
 }
 
 function destroyObserverRefs(
@@ -1362,6 +1409,7 @@ function destroyObserverRefs(
       }
     } else {
       node.ref = undefined;
+      node.source = undefined;
       // An already queued final value must still be delivered.
       if (node.dirty) continue;
       try {
@@ -1536,7 +1584,7 @@ function invalidateJoinedBranches(
     return;
   }
 
-  if (list.unordered) restoreOrder(list);
+  if (list.flags & UNORDERED) restoreOrder(list);
   list.lastRead = leftRefs.lastRead = rightRefs.lastRead = -1;
   const epoch = RUNTIME.epoch;
   invalidate(left, epoch);
@@ -1558,7 +1606,7 @@ function notifyMixedPair(
   const derived = readers.items[0]!.node;
   if (derived.type !== NODE_TYPE_EFFECT) return false;
 
-  if (list.unordered) restoreOrder(list);
+  if (list.flags & UNORDERED) restoreOrder(list);
   list.lastRead = -1;
   if (branch.status !== COMPUTED_STATUS_STALE) {
     invalidate(branch, RUNTIME.epoch);
@@ -1615,7 +1663,7 @@ function buildTraversal(first: Observers): Traversal | undefined {
     const list = i < 0 ? first : nodes[i].observerRefs;
     // A previous fork can leave its order flag on a single reader.
     // No sibling can overtake it, and attaching a second one clears the route.
-    if (!list || (list.unordered && list.live > 1)) return;
+    if (!list || (list.flags & UNORDERED && list.live > 1)) return;
     for (const ref of list.items) {
       if (!ref) continue;
       const node = ref.node;
@@ -1672,7 +1720,14 @@ function replayTraversal(source: AtomNode): boolean {
   }
 
   const { nodes, effects } = route;
-  if (!RUNTIME.batchLock && effects.length !== 1) return false;
+  // Only immutable, fully eligible sibling snapshots can be reused.
+  // A pending or withdrawn subscriber needs normal filtering.
+  const siblings = !RUNTIME.batchLock && effects.length !== 1;
+  if (siblings) {
+    if (nodes.length !== 1 || effects.length < 2) return false;
+    for (let i = 0; i < effects.length; i++)
+      if (effects[i].dirty || effects[i].isDestroyed) return false;
+  }
   // Verify the whole route before mutating anything. A pending sibling
   // stops normal propagation. A marked revision needs the original walk
   // to capture earlier positions in this batch.
@@ -1691,8 +1746,12 @@ function replayTraversal(source: AtomNode): boolean {
     if (node.revision) node.revision.changedAt = RUNTIME.epoch;
     node.observerRefs!.lastRead = -1;
   }
-  // With siblings, both schedulers must be paused. Otherwise a synchronous
-  // callback could run before the rest of the effects are marked dirty.
+  if (siblings) {
+    for (let i = 0; i < effects.length; i++) effects[i].dirty = true;
+    deliverMarked(effects);
+    return true;
+  }
+  // Remaining multi-effect routes run only while both schedulers are paused.
   for (let i = 0; i < effects.length; i++) notifyEffect(effects[i]);
   return true;
 }
@@ -1789,46 +1848,118 @@ function orderSiblings(queue: EffectNode<any>[], revision: Revision): void {
   }
 }
 
+// Collect effects when their parent is discovered. Thus adjacent parents at
+// the same depth contribute in FIFO order even when only some have children.
+function collectEffects(list: Observers, queue: EffectNode<any>[]): void {
+  if (list.flags & UNORDERED) restoreOrder(list);
+  list.lastRead = -1;
+  const items = list.items;
+  for (let j = 0; j < items.length; j++) {
+    const ref = items[j];
+    if (!ref) continue;
+    const effect = ref.node;
+    if (
+      effect.type === NODE_TYPE_EFFECT &&
+      !effect.dirty &&
+      !effect.isDestroyed
+    ) {
+      effect.dirty = true;
+      queue.push(effect);
+    }
+  }
+}
+
 function propagateBranches(
   first: Observers,
   batchRoot: boolean,
   revision: Revision | undefined,
 ): void {
-  // Reentrant propagation is possible when effects update other atoms while
-  // the current notification pass is still running, so each pass needs its own queues.
-  const effectQueue: EffectNode<any>[] = [];
-  const propagationQueue: Observers[] = [first];
+  const terminal = first.flags >= first.live * EFFECT_STEP;
+  if (batchRoot && terminal) {
+    // The batch pauses all schedulers. Mark direct subscriptions in their
+    // original order without allocating either a traversal or a delivery queue.
+    if (first.flags & UNORDERED) restoreOrder(first);
+    first.lastRead = -1;
+    const items = first.items;
+    for (let i = 0; i < items.length; i++) {
+      const ref = items[i];
+      if (ref) notifyEffect(ref.node as EffectNode<any>);
+    }
+    return;
+  }
 
-  // Mark a shared consumer on the first edge that reaches it. Visit its
-  // readers once, after the other lists at the current depth.
-  for (let i = 0; i < propagationQueue.length; i++) {
-    const list = propagationQueue[i];
-    if (list.unordered) restoreOrder(list);
-    list.lastRead = -1;
-    const items = list.items;
-    for (let j = 0; j < items.length; j++) {
-      const ref = items[j];
-      if (!ref) continue;
-      const node = ref.node;
-      if (node.type === NODE_TYPE_COMPUTED) {
+  // Keep an independent delivery snapshot: callbacks can destroy a sibling,
+  // compact the live list, or start another traversal.
+  const queue: EffectNode<any>[] = [];
+  if (!batchRoot && first.flags >= EFFECT_STEP) collectEffects(first, queue);
+  if (!terminal) markBranches(first, queue, batchRoot);
+  if (queue.length) dispatchMarked(queue, revision);
+}
+
+// Link only lists with computations. No callback runs during the marking pass.
+function markBranches(
+  first: Observers,
+  queue: EffectNode<any>[],
+  direct = false,
+): void {
+  let current: Observers | undefined = first;
+  let tail = first;
+  try {
+    while (current) {
+      const list: Observers = current;
+      if (list.flags & UNORDERED) restoreOrder(list);
+      list.lastRead = -1;
+      const items = list.items;
+      for (let j = 0; j < items.length; j++) {
+        const ref = items[j];
+        if (!ref) continue;
+        const node = ref.node;
+        if (node.type !== NODE_TYPE_COMPUTED) {
+          // Preserve the registration point relative to marked revisions on a mixed batch root.
+          if (direct && list === first) notifyEffect(node);
+          continue;
+        }
         if (node.status === COMPUTED_STATUS_STALE) continue;
         const marker = node.revision;
         if (marker && marker.snapshot === undefined) {
           node.status = COMPUTED_STATUS_STALE;
           marker.changedAt = RUNTIME.epoch;
         } else invalidate(node, RUNTIME.epoch);
-        if (node.observerRefs) propagationQueue.push(node.observerRefs);
-      } else if (i === 0 && batchRoot) {
-        // Only the written atom's direct readers can enter a paused
-        // scheduler before all marked revisions are known.
-        notifyEffect(node);
-      } else if (!node.dirty && !node.isDestroyed) {
-        node.dirty = true;
-        effectQueue.push(node);
+        const next = node.observerRefs;
+        if (!next) continue;
+        if (next.flags >= EFFECT_STEP) {
+          // A single live effect owns the only slot after compaction.
+          if (next.flags === EFFECT_STEP && next.live === 1) {
+            next.lastRead = -1;
+            const effect = next.items[0]!.node as EffectNode<any>;
+            if (!effect.dirty && !effect.isDestroyed) {
+              effect.dirty = true;
+              queue.push(effect);
+            }
+            continue;
+          }
+          collectEffects(next, queue);
+          if (next.flags >= next.live * EFFECT_STEP) continue;
+        }
+        tail.nextList = next;
+        tail = next;
       }
+      current = list.nextList;
+      list.nextList = undefined;
+    }
+  } finally {
+    while (current) {
+      const list: Observers = current;
+      current = list.nextList;
+      list.nextList = undefined;
     }
   }
+}
 
+function dispatchMarked(
+  effectQueue: EffectNode<any>[],
+  revision: Revision | undefined,
+): void {
   // A later branch can enable batch ordering midway through the traversal.
   // Keep derived siblings together until all marked revisions are known.
   if (RUNTIME.orderingBatch) {
@@ -1847,6 +1978,10 @@ function propagateBranches(
   if (effectQueue.length > 1 && !RUNTIME.batchLock && revision?.atomOrder)
     orderSiblings(effectQueue, revision);
 
+  deliverMarked(effectQueue);
+}
+
+function deliverMarked(effectQueue: EffectNode<any>[]): void {
   // All effects are now dirty. Nested writes cannot enqueue pending siblings twice.
   let i = 0;
   try {
@@ -2449,6 +2584,10 @@ export const effect: EffectFn = function <T>(
     onDestroy: options?.onDestroy,
     onError: options?.onError,
     ref: undefined,
+    node: undefined,
+    source: undefined,
+    index: -1,
+    order: 0,
     scheduler,
     sourceAtom,
     type: NODE_TYPE_EFFECT,
@@ -2498,8 +2637,9 @@ export function destroyEffect<T>(node: EffectNode<T>): void {
   node.action = undefined;
   node.onError = undefined;
   if (node.ref) {
-    disconnect(node.ref);
+    removeEffect(node as EffectNode<any> & ObserverRef);
     node.ref = undefined;
+    node.source = undefined;
   }
 
   const onDestroy = node.onDestroy;

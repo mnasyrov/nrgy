@@ -60,10 +60,15 @@ only a stale flag and a change epoch. Marked revisions still go through
 the full ordering logic. Both paths finish invalidation before delivery.
 
 When the graph and its read order stay stable, repeated writes to an atom
-can reuse the breadth-first order of its consumers. Outside `batch` this
-requires a single effect. The runtime checks the entire list before
-changing any node. A pending update or a saved position requires the
-regular traversal.
+can reuse the breadth-first order of its consumers. The runtime checks the
+whole route before changing any node. A pending computation or a saved
+revision position requires the regular traversal.
+
+Outside `batch`, the atom must have a single direct reader. The route can
+end in one effect, or it can consist of one computation shared by several
+effects. In the latter case, every effect must still be active and none
+can be pending. The runtime marks the entire group before delivering the
+first notification from the cached list.
 
 The cache uses weak atom keys and holds at most 32,768 consumer references.
 For the first 1,024 slots, a weak set tracks every observer list in
@@ -77,12 +82,16 @@ The common read path updates an existing input in place. Alternating reads
 of two inputs reuse their first positions in the current computation.
 The first evaluation, retries and detached validation retain the full checks.
 
-A subscription binds `destroy` to the effect node. The function works when
-extracted from the handle. Destroying the effect clears its source and
-callbacks even when the caller keeps the function.
+Each effect has one source because `effect()` combines array inputs first.
+On the first tracked read, the effect node itself becomes the reverse link
+in the source's observer list. It stores the source, slot index and read
+position. Later reads reuse the same link.
 
-The runtime clears removed slots immediately, compacts sparse lists in
-notification order, and preserves pending deliveries across source teardown.
+A subscription binds `destroy` to the effect node. The function works when
+extracted from the handle. Before calling `onDestroy`, the runtime removes
+the link and clears the node's references to the source, scheduler and
+callbacks, even when the caller keeps the function.
+
 For compatibility with 2.0, a live computation can receive one last
 invalidation from a plain atom in the previous branch. These links are
 discarded on a subsequent branch switch or after the last unsubscribe.
@@ -197,17 +206,28 @@ before scheduling the direct one. A nested write from the direct callback
 cannot enqueue the derived effect twice, and unsubscribing can still cancel
 the pending delivery.
 
-Other forks use a single breadth-first queue of observer lists. The first
-edge to reach a computation marks it stale and enqueues its readers. Later
-edges skip it. Short packed lists can restore order in place, updating
-indices as entries move. The general sort also compacts sparse lists.
-Outside a batch, effects are marked during traversal and scheduled only
-after it finishes. An earlier callback can still cancel a pending sibling.
+Each observer list counts all attached readers in `live`. In `flags`,
+each attached effect contributes two and the low bit indicates that the
+list needs sorting. The runtime counts an effect once on attachment,
+before activating upstream inputs, and removes its contribution on
+detachment. These counts identify lists that contain only effects.
 
-Inside a `batch`, direct readers of the written atom can go straight to the
-batch queue or a paused scheduler. For computed readers, the traversal
-finishes first so that all affected revision positions are known. Direct
-effects compare value versions without allocating input markers.
+For other forks, `nextList` temporarily links lists containing computations
+into a breadth-first queue. The first visit marks a computation stale and
+collects its effects in notification order. Later visits skip it. Lists
+containing only effects need no further traversal. The runtime clears the
+temporary links before callbacks run, even if traversal fails.
+
+Outside a batch, pending effects form a separate snapshot for delivery.
+An earlier callback can unsubscribe a sibling, compact the live list or
+start a nested write without disturbing the remaining delivery order.
+
+Inside a `batch`, direct effects of the written atom go straight to the
+batch queue or a paused scheduler in list order. If these are the only
+readers, the runtime needs no temporary queue. Effects on computations
+wait for traversal to finish so that all affected revision positions are
+known. Direct effects compare value versions without allocating input
+markers.
 
 Both getters check the expected input slot first. A match reactivates the
 edge and contributes to the dependency mask on every pass. Consecutive
@@ -217,14 +237,20 @@ For a selector and two alternatives only the third slot remains to check
 after the first two. If only one input is unread, its flag tells whether
 the computation just left that branch or had already left it earlier.
 
-Teardown uses a local stack. It snapshots siblings before the first
-callback and processes descendants in depth-first order, even if a
-callback destroys another source. Updating a chain still calls user
-computations synchronously. Its maximum depth depends on the JS engine
-and the stack used by each computation.
+Teardown detaches the source's observer list and sets every former slot
+index to `-1` before the first callback. If a callback resubscribes and
+then removes an old sibling, the old index cannot remove a new reader.
+An effect with a pending final value loses its reverse link but keeps
+the scheduled delivery.
 
-For up to 32 slots, insertion sort restores order and updates moved indices
-in one pass. Larger lists use a general sort and a separate index pass.
+Each teardown uses a local stack and processes descendants in depth-first
+order, even if a callback destroys another source. Updating a chain still
+calls user computations synchronously. Its maximum depth depends on the
+JS engine and the stack used by each computation.
+
+For packed lists of up to 32 slots, insertion sort restores order and
+updates moved indices in one pass. Larger or sparse lists use a general
+sort followed by compaction and a separate index pass.
 
 Computed readers of one revision share a marker recording when and how it first
 changed. For example, a write to one input followed by destruction of
@@ -263,16 +289,21 @@ without retaining a path after it returns. Source teardown requires
 checking all inputs to avoid applying an equality function to a cleared
 value. A successful read after an error rebuilds the mask.
 
-When a packed list has at most 16 observers, removing a link shifts later
-entries and updates their reverse indices immediately. Longer lists
-release the slot immediately and defer compaction.
+Removing the last slot shortens the list immediately. For other positions,
+a packed list of up to 16 slots shifts later entries and updates their
+reverse indices. Otherwise the runtime clears the slot immediately.
 
-Once at least half of the slots are free, the runtime compacts the list.
-If all gaps are at the front, it moves the remaining readers as a single
-run. Otherwise it skips holes while copying. Both paths preserve delivery
-order and repair reverse indices. The last reader always occupies the only
-remaining slot. Removing it leaves an empty list so a later subscription
-can distinguish a detached computation from one that was never observed.
+Removing an effect before the last slot of a list longer than 16 slots
+triggers compaction when at most half the slots remain occupied. For other
+removals, the threshold is one half when at most 32 readers remain and
+one quarter otherwise.
+
+If all gaps are at the front, the runtime copies the dense suffix into a
+new array. Otherwise it skips holes while copying in place. Both paths
+preserve delivery order and repair reverse indices. The last reader always
+occupies the only remaining slot. Removing it leaves an empty list so a
+later subscription can distinguish a detached computation from one that
+was never observed.
 
 When that reader leaves a computation with a single fully read input and
 no order history to save, the runtime detaches the input directly. The
