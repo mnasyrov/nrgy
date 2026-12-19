@@ -930,10 +930,12 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
 
 // A computation may return a mutated object with the same identity.
 // Its dependents still need to re-read it, even if its effects are silent.
+// Reserve the order field before a branch switch can mark a revision.
 function revisionOf(source: Source): Revision {
   return (source.revision ??= {
     changedAt: 0,
     snapshot: undefined,
+    atomOrder: undefined,
   });
 }
 
@@ -1014,7 +1016,7 @@ function reorderInput(
       ref.order = previous.order;
       observer.previousOrder = undefined;
     }
-    if (ref.revision!.atomOrder === 'archived') {
+    if ('state' in source && ref.revision!.atomOrder === 'archived') {
       const orders = earlierOrders.get(observer);
       if (orders) {
         const order = orders.get(ref.revision!);
@@ -1064,7 +1066,7 @@ function readInput(
 ): void {
   observer.reads = pos + 1;
   observer.inputMask |= source.inputMask;
-  if (ref.retired) ref.retired = false;
+  ref.retired = false;
   if (ref.revision !== source.revision) {
     ref.revision = revisionOf(source);
     recordRead(ref);
@@ -1146,12 +1148,13 @@ export const atom: AtomFn = function <T>(
   options?: AtomOptions<T>,
 ): SourceAtom<T> {
   const id = RUNTIME.nextId++;
+  // Keep inputMask, revision and observerRefs at the same offsets as compute.
   const node: AtomNode = {
     id,
     inputMask: (1 << (id & 15)) | (1 << (16 + ((id >>> 4) & 15))),
-    label: options?.label,
-    observerRefs: undefined,
     revision: undefined,
+    observerRefs: undefined,
+    label: options?.label,
     state: ATOM_STATE_ALIVE,
     version: 0,
   };
@@ -1408,7 +1411,12 @@ function collectObserver(
 ): void {
   if (node.type === NODE_TYPE_COMPUTED) {
     if (node.status !== COMPUTED_STATUS_STALE) {
-      invalidate(node, RUNTIME.epoch);
+      const revision = node.revision;
+      // Only marked revisions need the ordering work in invalidate.
+      if (revision && revision.snapshot === undefined) {
+        node.status = COMPUTED_STATUS_STALE;
+        revision.changedAt = RUNTIME.epoch;
+      } else invalidate(node, RUNTIME.epoch);
       if (node.observerRefs) propagationQueue.push(node.observerRefs);
     }
   } else if (effectQueue) {
@@ -1666,6 +1674,7 @@ export const compute: ComputeFn = function <T>(
     checkedAt: RUNTIME.epoch,
     inputMask: 0,
     revision: undefined,
+    observerRefs: undefined,
     computation,
     dependencies: NO_INPUTS,
     reads: 0,
@@ -1675,7 +1684,6 @@ export const compute: ComputeFn = function <T>(
     equal: options?.equal,
     id: RUNTIME.nextId++,
     label: options?.label,
-    observerRefs: undefined,
     status: COMPUTED_STATUS_STALE,
     type: NODE_TYPE_COMPUTED,
     value: undefined as any,
@@ -1812,12 +1820,51 @@ function needsRefresh(node: ComputedNode<any>): boolean {
   }
 }
 
+// A shallow, ordinary read needs no explicit stack. Stop at a fixed
+// depth and let the iterative walk handle the remainder. A reset must
+// inspect all inputs even after the first change.
+function inputsChanged(
+  node: ComputedNode<any>,
+  epoch: number,
+  depth: number,
+): boolean {
+  const inputs = node.dependencies;
+  for (let i = 0; i < inputs.length; i++) {
+    const ref = inputs[i];
+    const source = ref.source;
+    if (ref.revision !== source.revision || ref.revision!.changedAt) {
+      invalidate(node, epoch);
+      return true;
+    }
+    if (
+      'state' in source ||
+      source.checkedAt === epoch ||
+      source.observerRefs?.live
+    )
+      continue;
+    if (unaffectedByWrites(source, epoch)) {
+      source.checkedAt = epoch;
+      continue;
+    }
+    if (
+      depth > 0 ? inputsChanged(source, epoch, depth - 1) : needsRefresh(source)
+    ) {
+      invalidate(node, epoch);
+      return true;
+    }
+  }
+  if (node.status === COMPUTED_STATUS_STABLE) node.checkedAt = epoch;
+  return node.status === COMPUTED_STATUS_STALE;
+}
+
 function refreshDetached(node: ComputedNode<any>): boolean {
   if (unaffectedByWrites(node, RUNTIME.epoch)) {
     node.checkedAt = RUNTIME.epoch;
     return false;
   }
-  return needsRefresh(node);
+  return node.checkedAt >= lastDestruction
+    ? inputsChanged(node, RUNTIME.epoch, 10)
+    : needsRefresh(node);
 }
 
 // A temporary recovery link forwards invalidation only. It never performs a
@@ -1919,8 +1966,8 @@ function shouldRecompute(node: ComputedNode<any>): boolean {
 
 function getComputedValue<T>(this: ComputedNode<T>): T {
   const node = this;
+  const prevObserver = RUNTIME.activeObserver;
   if (shouldRecompute(node)) {
-    const prevObserver = RUNTIME.activeObserver;
     RUNTIME.activeObserver = node;
 
     const retry =
@@ -1930,7 +1977,7 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         !!node.observerRefs?.live ||
         !needsRefresh(node));
     node.status = COMPUTED_STATUS_COMPUTING;
-    const previousRevision = node.revision;
+    const previousRevision = retry ? node.revision : undefined;
     node.revision = undefined;
     // Rebuild the read prefix. Stable graphs never need pruning.
     node.reads = 0;
@@ -1971,11 +2018,13 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
       if (node.reads < node.dependencies.length) pruneDependencies(node);
     }
   }
-  return finishComputedRead(node);
+  return finishComputedRead(node, prevObserver);
 }
 
-function finishComputedRead<T>(node: ComputedNode<T>): T {
-  const observer = RUNTIME.activeObserver;
+function finishComputedRead<T>(
+  node: ComputedNode<T>,
+  observer: ObserverNode | undefined,
+): T {
   if (observer) {
     if (observer.type === NODE_TYPE_COMPUTED) {
       const pos = observer.reads;
@@ -1996,6 +2045,24 @@ function finishComputedRead<T>(node: ComputedNode<T>): T {
   }
 
   return node.value;
+}
+
+// Initial subscription reads precede attachment. A lazy computed source
+// with neither a live reader nor a saved path has no event to rank yet.
+function keepDetachedOrder(node: ComputedNode<any>, ref: ObserverRef): boolean {
+  const observer = RUNTIME.activeObserver;
+  if (ref.retired || !observer) return false;
+  const source = ref.source;
+  if ('state' in source)
+    return (
+      !node.observerRefs ||
+      !source.observerRefs?.live ||
+      observer.type === NODE_TYPE_EFFECT
+    );
+  return (
+    !node.observerRefs &&
+    !!(source.observerRefs?.live || ref.revision?.snapshot)
+  );
 }
 
 // 2.0 allows one last invalidation from the previous branch. Retain at
@@ -2046,17 +2113,7 @@ function pruneDependencies(node: ComputedNode<any>): void {
       // A subscription evaluates its reader before reconnecting. Both
       // ends may be detached. Avoid backdating a change first discovered
       // by a lazy read or competing with an already active branch.
-      if (
-        ref.index >= 0 ||
-        (!ref.retired &&
-          RUNTIME.activeObserver &&
-          ('state' in ref.source
-            ? !node.observerRefs ||
-              !ref.source.observerRefs?.live ||
-              RUNTIME.activeObserver.type === NODE_TYPE_EFFECT
-            : !node.observerRefs &&
-              (ref.source.observerRefs?.live || ref.revision?.snapshot)))
-      ) {
+      if (ref.index >= 0 || keepDetachedOrder(node, ref)) {
         const revision = ref.revision!;
         if (revision === ref.source.revision && !revision.changedAt) {
           if ('state' in ref.source) revision.atomOrder ??= 'recent';
@@ -2072,7 +2129,7 @@ function pruneDependencies(node: ComputedNode<any>): void {
             removed.set(revision, ref.order);
           }
         }
-        disconnect(ref);
+        if (ref.index >= 0) disconnect(ref);
       }
       node.bySource?.delete(ref.source);
     }

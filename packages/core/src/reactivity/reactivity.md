@@ -42,6 +42,16 @@ recognize the invalidated revision on demand, even across nested caches.
 Reading a computed atom outside a tracked context
 does not register a permanent observer.
 
+A detached read checks shared inputs once per write epoch. In the absence
+of a reset, the first changed input invalidates the path back to the reader.
+The first ten descents use bounded recursion. The iterative walk handles
+longer paths. After destruction the walk inspects every relevant input
+because another branch can invalidate the cached value used for equality.
+
+During propagation, a computed revision without an order snapshot needs
+only a stale flag and a change epoch. Marked revisions still go through
+the full ordering logic. Both paths finish invalidation before delivery.
+
 A subscription binds `destroy` to the effect node. The function works when
 extracted from the handle. Destroying the effect clears its source and
 callbacks even when the caller keeps the function.

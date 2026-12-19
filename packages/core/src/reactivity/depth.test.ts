@@ -50,3 +50,52 @@ describe('deep computed chains', () => {
     expect(log).toHaveLength(3);
   });
 });
+
+describe('validation of shared inputs', () => {
+  it.each([2, 10, 11, 48])('reconnects a lazy fork at depth %i', (depth) => {
+    const { root, end } = chain(depth);
+    const other = atom(5);
+    const gate = atom(true);
+    const selected = compute(() => (gate() ? end() : other()));
+    const joined = compute(() => selected() + end());
+
+    expect(joined()).toBe(2 * depth);
+    root.set(1);
+    expect(joined()).toBe(2 * (depth + 1));
+    gate.set(false);
+    expect(joined()).toBe(depth + 6);
+    expect(getAtomNode(root).observerRefs?.live ?? 0).toBe(0);
+
+    const values: number[] = [];
+    const sub = syncEffect(joined, (value) => values.push(value));
+    gate.set(true);
+    root.set(2);
+    other.set(9);
+    sub.destroy();
+    expect(values).toEqual([depth + 6, 2 * (depth + 1), 2 * (depth + 2)]);
+    expect(getAtomNode(root).observerRefs?.live).toBe(0);
+    root.set(3);
+    expect(joined()).toBe(2 * (depth + 3));
+  });
+
+  it('resets equality after destruction even when the first input changed', () => {
+    const first = atom(0);
+    const { root, end } = chain(32);
+    const comparisons: number[] = [];
+    const joined = compute(() => first() + end(), {
+      equal: (previous, next) => {
+        comparisons.push(previous);
+        return previous === next;
+      },
+    });
+
+    expect(joined()).toBe(32);
+    first.set(1);
+    root.destroy();
+    expect(joined()).toBe(33);
+    expect(comparisons).toEqual([]);
+    first.set(2);
+    expect(joined()).toBe(34);
+    expect(comparisons).toEqual([33]);
+  });
+});
