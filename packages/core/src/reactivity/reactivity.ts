@@ -1664,7 +1664,11 @@ function notifyMixedPair(
 // Bound the total across overlapping routes, including wide graphs.
 const TRAVERSAL_LIMIT = 32768;
 const WARMUP_WRITES = 8;
-type Traversal = { nodes: ComputedNode<any>[]; effects: EffectNode<any>[] };
+type Traversal = {
+  linear: boolean;
+  nodes: ComputedNode<any>[];
+  effects: EffectNode<any>[];
+};
 let traversals: WeakMap<AtomNode, Traversal | number> | undefined;
 let availableSlots = 0;
 let nextTraversalEpoch = 0;
@@ -1689,12 +1693,16 @@ function buildTraversal(first: Observers): Traversal | undefined {
   const nodes: ComputedNode<any>[] = [];
   const effects: EffectNode<any>[] = [];
   const seen = new Set<ComputedNode<any>>();
+  let linear = true;
   // Each computed in the queue owns the next list in breadth-first order.
   for (let i = -1; i < nodes.length; i++) {
     const list = i < 0 ? first : nodes[i].observerRefs;
     // A previous fork can leave its order flag on a single reader.
     // No sibling can overtake it, and attaching a second one clears the route.
     if (!list || (list.flags & UNORDERED && list.live > 1)) return;
+    // Two branches can converge on one effect. Check every list,
+    // including the atom's, before treating this route as a chain.
+    if (list.items.length !== 1) linear = false;
     for (const ref of list.items) {
       if (!ref) continue;
       const node = ref.node;
@@ -1721,7 +1729,7 @@ function buildTraversal(first: Observers): Traversal | undefined {
   } else {
     cachedLists = null;
   }
-  return { nodes, effects };
+  return { nodes, effects, linear: linear && effects.length === 1 };
 }
 
 function replayTraversal(source: AtomNode): boolean {
@@ -1751,6 +1759,19 @@ function replayTraversal(source: AtomNode): boolean {
   }
 
   const { nodes, effects } = route;
+  // In a chain a stale node has already invalidated the remaining path.
+  // A single reader cannot change places. Attaching a sibling drops the
+  // route and sets lastRead, so only the atom needs its cursor reset here.
+  if (route.linear) {
+    source.observerRefs!.lastRead = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      const branch = nodes[i];
+      if (branch.status === COMPUTED_STATUS_STALE) return true;
+      invalidate(branch, RUNTIME.epoch);
+    }
+    notifyEffect(effects[0]);
+    return true;
+  }
   // Only immutable, fully eligible sibling snapshots can be reused.
   // A pending or withdrawn subscriber needs normal filtering.
   const siblings = !RUNTIME.batchLock && effects.length !== 1;

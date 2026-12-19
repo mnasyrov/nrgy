@@ -73,9 +73,16 @@ Removing the last reader restores lazy validation. Failed reads still
 retry on the next access.
 
 When the graph and its read order stay stable, repeated writes to an atom
-can reuse the breadth-first order of its consumers. The runtime checks
-the computations on the route first. A pending computation or a saved
-revision position requires the regular traversal.
+can reuse the breadth-first order of its consumers. If every list on the
+route has one slot and the chain ends in a single effect, the runtime
+invalidates the nodes in one pass. It stops at the first stale node.
+A computation can still have several inputs. Each list along this path
+has a single reader, so its position cannot change until another reader
+attaches and invalidates the route.
+
+Two paths can reach the same effect. For routes with branches the runtime
+checks all computations first. A pending computation or a saved revision
+position requires the regular traversal.
 
 Outside `batch`, the atom must have a single direct reader. The route can
 end in one effect, or it can consist of one computation shared by several
