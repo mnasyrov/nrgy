@@ -93,12 +93,17 @@ propagation. Pending effects keep their queue positions. On success the
 whole group is marked before the first callback.
 
 The cache uses weak atom keys and holds at most 32,768 consumer references.
-For the first 1,024 slots, a weak set tracks every observer list in
-successful routes, including the source. A change to an unrelated list
-leaves warmed routes intact. Attaching or removing a reader or reversing
-read order in any indexed list discards all routes immediately. Larger
-caches and failed route builds revert to invalidation on any link change
-until the next reset.
+Normally a weak set indexes all lists up to 1,024 slots, including
+the source. A larger table is discarded on any link change. An edit
+during warmup can also discard write counters before any route is built.
+
+If two consecutive edits to empty lists discard only counters and
+each follows at least 16 writes after cooldown, the next table starts
+with an empty weak index. Unrelated edits then preserve the counters.
+This table indexes every list from the first route up to the same limit.
+Attaching or removing a reader or reversing read order on an indexed
+list still discards the table immediately. A failed route build restores
+global invalidation on the next edit.
 
 The common read path updates an existing input in place. Alternating reads
 of two inputs reuse their first positions in the current computation.

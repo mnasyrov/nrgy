@@ -1681,8 +1681,10 @@ let traversals: WeakMap<AtomNode, Traversal | number> | undefined;
 let availableSlots = 0;
 let nextTraversalEpoch = 0;
 
-// Index only small caches. Once the total exceeds this budget, any
-// link change invalidates the table, including routes built earlier.
+// Normally index only small caches. If edits repeatedly discard a
+// warmup spanning many writes, try a complete index from the start
+// of the next table. Never promote a partially indexed table.
+let interruptedWarmups = 0;
 const INDEXED_SLOTS = 1024;
 // Undefined during warmup, null when the table needs global invalidation.
 let cachedLists: WeakSet<Observers> | undefined | null;
@@ -1690,6 +1692,15 @@ let cachedLists: WeakSet<Observers> | undefined | null;
 // Callers exclude a missing table before entering this invalidation path.
 function forgetTraversals(list: Observers | undefined): void {
   if (cachedLists && (!list || !cachedLists.has(list))) return;
+  // An undefined index means there are only counters, no routes
+  // or failed builds. Only count additions to empty lists: edits to
+  // live paths can discard a rebuilt table just as quickly.
+  interruptedWarmups =
+    cachedLists === undefined &&
+    !list?.live &&
+    RUNTIME.epoch - nextTraversalEpoch >= 2 * WARMUP_WRITES
+      ? interruptedWarmups + 1
+      : 0;
   cachedLists = undefined;
   traversals = undefined;
   // A selector can switch on every write. Wait several writes before
@@ -1727,7 +1738,8 @@ function buildTraversal(first: Observers): Traversal | undefined {
   availableSlots -= nodes.length + effects.length;
   if (
     cachedLists !== null &&
-    availableSlots >= TRAVERSAL_LIMIT - INDEXED_SLOTS
+    (interruptedWarmups >= 2 ||
+      availableSlots >= TRAVERSAL_LIMIT - INDEXED_SLOTS)
   ) {
     // Include the source and every downstream list. A shared list can
     // participate in several routes, so one hit invalidates all of them.
@@ -1744,6 +1756,9 @@ function replayTraversal(source: AtomNode): boolean {
   if (RUNTIME.epoch < nextTraversalEpoch) return false;
   if (!traversals) {
     traversals = new WeakMap();
+    // An empty set protects the warmup counters from unrelated edits.
+    // A failed build or a change to an indexed list ends this trial.
+    if (interruptedWarmups >= 2) cachedLists = new WeakSet();
     availableSlots = TRAVERSAL_LIMIT;
   }
   let route = traversals.get(source);
