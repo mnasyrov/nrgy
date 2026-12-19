@@ -2,6 +2,14 @@
 
 [English](README.md)
 
+## Внешнее сравнение
+
+[Сравнение Nrgy с другими библиотеками](external/js-reactivity/README.ru.md)
+использует фиксированную ревизию js-reactivity-benchmark, локальный кеш
+и интерактивные отчёты. После [первоначальной настройки](external/js-reactivity/README.ru.md)
+запустите `npm run benchmark:external` для сравнения с релизом или
+`npm run benchmark:external -- --all`, чтобы включить другие библиотеки.
+
 ## Запуск из корня репозитория
 
 После установки корневых зависимостей один раз выполните

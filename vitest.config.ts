@@ -12,7 +12,12 @@ const nrgyPackages = [
 export default defineConfig({
   test: {
     globals: true,
-    exclude: [...configDefaults.exclude, '.claude/worktrees/**'],
+    exclude: [
+      ...configDefaults.exclude,
+      '.claude/worktrees/**',
+      'artifacts/**',
+      'benchmarks/external/js-reactivity/**',
+    ],
     environment: 'happy-dom',
     alias: {
       ...getNrgyPackageAliases(nrgyPackages),

@@ -35,7 +35,11 @@
     "benchmark:build": "tsdown --filter @nrgyjs/core -l error",
     "benchmark:compare": "npm run benchmark:build && node benchmarks/compare.mjs",
     "benchmark:full": "npm run benchmark:build && node benchmarks/compare.mjs --full",
-    "benchmark:memory": "npm run benchmark:build && node --expose-gc benchmarks/memory.mjs"
+    "benchmark:memory": "npm run benchmark:build && node --expose-gc benchmarks/memory.mjs",
+    "benchmark:external": "node benchmarks/external/js-reactivity/run.mjs",
+    "benchmark:external:smoke": "node benchmarks/external/js-reactivity/run.mjs --smoke",
+    "benchmark:external:report": "node benchmarks/external/js-reactivity/report.mjs",
+    "benchmark:external:test": "node --test benchmarks/external/js-reactivity/*.test.mjs"
   },
   "devDependencies": {
     "@arethetypeswrong/core": "0.18.2",

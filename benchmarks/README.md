@@ -2,6 +2,14 @@
 
 [По-русски](README.ru.md)
 
+## External comparison
+
+[Compare Nrgy with js-reactivity-benchmark](external/js-reactivity/README.md)
+using a pinned revision, cached dependencies and interactive reports. After
+the [first-run setup](external/js-reactivity/README.md#first-run), use
+`npm run benchmark:external` for the current build and release, or
+`npm run benchmark:external -- --all` to include other libraries.
+
 ## Run from the repository root
 
 After installing the root dependencies, install the separate benchmark lockfile

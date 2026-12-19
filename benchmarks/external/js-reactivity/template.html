@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <link rel="icon" href="data:,"/>
+  <title>Nrgy.js · Reactivity benchmark</title>
+  <style>/*STYLES*/</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#006c60"/>
+        <path d="M5 19h5l4-11 4 16 4-10h5" stroke="#fff" fill="none" stroke-width="2.5" stroke-linejoin="round"/>
+      </svg>
+      Nrgy<span>.js</span>
+    </div>
+    <div class="tag">Local benchmark · Node.js</div>
+  </header>
+  <h1>Reactive graph performance</h1>
+  <p id="intro" class="intro"></p>
+  <section class="layout" id="comparison">
+    <div class="selector card">
+      <div class="over">Compare two builds</div>
+      <label for="first">Candidate</label>
+      <select id="first"></select>
+      <label for="base">Baseline</label>
+      <select id="base"></select>
+      <p>1× is the baseline time. A value of 0.8× means the candidate took 20% less time.</p>
+    </div>
+    <div class="card">
+      <h2>Time by workload</h2>
+      <p id="summary"></p>
+      <div id="chart" class="chart"></div>
+      <div class="legend">
+        <span class="good">← Less time</span><span>1×</span><span class="bad">More time →</span>
+      </div>
+      <p class="foot">Geometric mean of the time ratios for all measured cases per suite. Cases have equal weight. Logarithmic scale.</p>
+    </div>
+  </section>
+  <details class="card" id="percase">
+    <summary>Individual case across all builds</summary>
+    <div class="picker">
+      <label for="which">Case</label>
+      <select id="which"></select>
+    </div>
+    <p id="axis"></p>
+    <div class="chart" id="profiles"></div>
+  </details>
+  <div class="tabletop">
+    <h2 id="count"></h2>
+    <div class="tools">
+      <select id="scope" aria-label="Suite"></select>
+      <input type="search" placeholder="Find a case" id="query" aria-label="Find a case"/>
+      <select id="units" aria-label="Display">
+        <option value="time">Median, ms</option>
+        <option value="ratio">Ratio to baseline</option>
+        <option value="range">Median and range</option>
+      </select>
+      <select id="pair" aria-label="Columns">
+        <option value="all">All builds</option>
+        <option value="two">Selected pair</option>
+      </select>
+      <button id="export">CSV in ms</button>
+      <button id="print">Print / PDF</button>
+    </div>
+  </div>
+  <div class="frame"><table id="grid"></table></div>
+  <p class="foot">Choose a case name to see its chart. Teal means less time and orange means more time than the baseline. Hover for samples. The range shows the minimum and maximum. CSV and print use medians in milliseconds for the visible rows and columns.</p>
+  <div id="links">
+    <a href="upstream.json">Raw samples</a>
+    <a href="manifest.json">Builds and hashes</a>
+    <a href="upstream.md">Upstream report</a>
+  </div>
+  <details class="card details">
+    <summary>Method and build information</summary>
+    <p>Each engine and suite runs in its own process. This report uses the median of the raw samples. Upstream uses the minimum. Repeat independent runs before drawing conclusions. Dynamic includes graph construction, and changes in dependencies can stop early for even widths. Short CellX timings can be noisy. These workloads measure reactive graphs only.</p>
+    <pre id="meta"></pre>
+  </details>
+</main>
+<section id="printSheet"></section>
+<script type="application/json" id="data">"__REPORT_DATA__"</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

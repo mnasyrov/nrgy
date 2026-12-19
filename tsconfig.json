@@ -1,4 +1,9 @@
 {
+  "exclude": [
+    "**/node_modules",
+    "artifacts",
+    "benchmarks/external/js-reactivity/adapter"
+  ],
   "compilerOptions": {
     "noEmit": true,
     "target": "ES2020",
