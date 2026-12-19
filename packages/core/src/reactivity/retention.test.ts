@@ -69,6 +69,89 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
 });
 
 describe('computed lifetimes', () => {
+  it('tracks a new computed branch even when its first value is equal', () => {
+    const first = atom(true);
+    const a = atom(1);
+    const b = atom(1);
+    const left = compute(() => a());
+    const right = compute(() => b());
+    const keepAlive = syncEffect(right, () => {});
+    const selected = compute(() => (first() ? left() : right()));
+    const value = compute(() => selected() + selected());
+    const seen: number[] = [];
+    const sub = syncEffect(value, (v) => seen.push(v));
+    b.set(2);
+    a.set(2);
+    expect(right()).toBe(2);
+    first.set(false);
+    expect(seen).toEqual([2, 4]);
+    keepAlive.destroy();
+    b.set(3);
+    expect(seen).toEqual([2, 4, 6]);
+    sub.destroy();
+    b.set(4);
+    expect(value()).toBe(8);
+    for (const input of [first, a, b, left, right, selected, value])
+      expectObservers(input);
+  });
+
+  it('rechecks cached reads after losing the last reader inside a batch', () => {
+    const source = atom(1);
+    const unrelated = atom(0);
+    const child = compute(() => source() + 1);
+    const parent = compute(() => child() * 2);
+    const seen: number[] = [];
+    const sub = syncEffect(parent, (v) => seen.push(v));
+    batch(() => {
+      source.set(2);
+      expect(child()).toBe(3);
+      expect(parent()).toBe(6);
+      // Prime both caches in a later epoch, without touching their inputs.
+      unrelated.set(1);
+      expect(child()).toBe(3);
+      expect(parent()).toBe(6);
+      sub.destroy();
+      source.set(3);
+      expect(parent()).toBe(8);
+    });
+    expect(seen).toEqual([4]);
+    const next = syncEffect(parent, (v) => seen.push(v));
+    source.set(4);
+    expect(seen).toEqual([4, 8, 10]);
+    next.destroy();
+    for (const input of [source, child, parent]) expectObservers(input);
+  });
+
+  it('retries a failed live computation before the next write', () => {
+    const source = atom(1);
+    let failed = true;
+    const error = new Error('offline');
+    const child = compute(() => {
+      const value = source();
+      if (failed) throw error;
+      return value;
+    });
+    const parent = compute(() => {
+      try {
+        return child();
+      } catch {
+        return -1;
+      }
+    });
+    const seen: number[] = [];
+    const sub = syncEffect(parent, (v) => seen.push(v));
+    expect(seen).toEqual([-1]);
+    const unrelated = atom(0);
+    unrelated.set(1);
+    expect(() => child()).toThrow(error);
+    failed = false;
+    expect(child()).toBe(1);
+    source.set(2);
+    expect(seen).toEqual([-1, 2]);
+    sub.destroy();
+    for (const input of [source, child, parent]) expectObservers(input);
+  });
+
   it('reactivates a previous input in the same slot before teardown', () => {
     const enabled = atom(true);
     const source = atom(1);

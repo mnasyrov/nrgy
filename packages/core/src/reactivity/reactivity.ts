@@ -116,6 +116,9 @@ type AtomStorage<T> = {
   onDestroy: (() => void) | undefined;
 };
 
+// Both stable states are nonpositive. LIVE marks a successful cache hit
+// whose inputs still propagate every invalidation to this node.
+const COMPUTED_STATUS_LIVE = -1;
 /** @internal */
 export const COMPUTED_STATUS_STABLE = 0;
 /** @internal */
@@ -148,6 +151,7 @@ export type ComputedNode<T> = BaseSourceNode & {
     | typeof COMPUTED_VALUE_SET
     | typeof COMPUTED_VALUE_ERROR;
   status:
+    | typeof COMPUTED_STATUS_LIVE
     | typeof COMPUTED_STATUS_STABLE
     | typeof COMPUTED_STATUS_COMPUTING
     | typeof COMPUTED_STATUS_STALE;
@@ -820,6 +824,9 @@ function updateUpstream(root: ComputedNode<any>, active: boolean): void {
       }
     }
     if (!active) {
+      // After the last reader leaves, writes can bypass this cache.
+      if (current.status === COMPUTED_STATUS_LIVE)
+        current.status = COMPUTED_STATUS_STABLE;
       if (current.previousOrder)
         archivePrevious(current, current.previousOrder);
       current.previousOrder = undefined;
@@ -1588,7 +1595,7 @@ function replayTraversal(source: AtomNode): boolean {
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     if (
-      node.status !== COMPUTED_STATUS_STABLE ||
+      node.status > COMPUTED_STATUS_STABLE ||
       node.revision?.snapshot !== undefined
     )
       return false;
@@ -1888,7 +1895,7 @@ function needsRefresh(node: ComputedNode<any>): boolean {
 
   for (;;) {
     if (index === current.dependencies.length) {
-      if (current.status === COMPUTED_STATUS_STABLE) current.checkedAt = epoch;
+      if (current.status <= COMPUTED_STATUS_STABLE) current.checkedAt = epoch;
       if (!validationPath.length) return node.status === COMPUTED_STATUS_STALE;
       current = validationPath.pop()!;
       index = resumeAt[validationPath.length];
@@ -1970,7 +1977,7 @@ function inputsChanged(
       return true;
     }
   }
-  if (node.status === COMPUTED_STATUS_STABLE) node.checkedAt = epoch;
+  if (node.status <= COMPUTED_STATUS_STABLE) node.checkedAt = epoch;
   return node.status === COMPUTED_STATUS_STALE;
 }
 
@@ -2057,39 +2064,45 @@ function preserveFailedPath(node: ComputedNode<any>): boolean {
 function getComputedValue<T>(this: ComputedNode<T>): T {
   const node = this;
   const reader = RUNTIME.activeObserver;
-  if (node.status === COMPUTED_STATUS_STABLE) {
-    if (node.valueState === COMPUTED_VALUE_ERROR)
-      return retryFailed(node, reader);
-    if (node.checkedAt !== RUNTIME.epoch && !node.observerRefs?.live)
-      refreshDetached(node);
-  } else if (node.status === COMPUTED_STATUS_COMPUTING) {
-    throw new Error('Detected cycle in computations');
-  } else if (
-    node.checkedAt < lastDestruction &&
-    node.valueState === COMPUTED_VALUE_SET &&
-    !node.observerRefs?.live
-  ) {
-    // An input may have been destroyed after the last reader left and
-    // before a queued update. Check whether equality is still meaningful.
-    needsRefresh(node);
-  }
-
-  if (node.status === COMPUTED_STATUS_STALE) {
-    RUNTIME.activeObserver = node;
-    node.status = COMPUTED_STATUS_COMPUTING;
-    node.revision = undefined;
-    node.reads = 0;
-    node.inputMask = 0;
-    try {
-      commitComputedValue(node, node.computation());
-    } catch (error) {
-      failComputedValue(node, error);
+  if (node.status !== COMPUTED_STATUS_LIVE) {
+    if (node.status === COMPUTED_STATUS_STABLE) {
+      if (node.valueState === COMPUTED_VALUE_ERROR)
+        return retryFailed(node, reader);
+      if (node.checkedAt !== RUNTIME.epoch) {
+        // Only promote on an untracked hit. A short-lived input may
+        // switch branches again before another reader reuses its cache.
+        if (!node.observerRefs?.live) refreshDetached(node);
+        else if (!reader) node.status = COMPUTED_STATUS_LIVE;
+      }
+    } else if (node.status === COMPUTED_STATUS_COMPUTING) {
+      throw new Error('Detected cycle in computations');
+    } else if (
+      node.checkedAt < lastDestruction &&
+      node.valueState === COMPUTED_VALUE_SET &&
+      !node.observerRefs?.live
+    ) {
+      // An input may have been destroyed after the last reader left and
+      // before a queued update. Check whether equality is still meaningful.
+      needsRefresh(node);
     }
-    RUNTIME.activeObserver = reader;
-    node.checkedAt = RUNTIME.epoch;
-    if (node.reads < node.dependencies.length) pruneDependencies(node);
-    if (node.valueState === COMPUTED_VALUE_ERROR)
-      return finishComputedRead(node, reader);
+
+    if (node.status === COMPUTED_STATUS_STALE) {
+      RUNTIME.activeObserver = node;
+      node.status = COMPUTED_STATUS_COMPUTING;
+      node.revision = undefined;
+      node.reads = 0;
+      node.inputMask = 0;
+      try {
+        commitComputedValue(node, node.computation());
+      } catch (error) {
+        failComputedValue(node, error);
+      }
+      RUNTIME.activeObserver = reader;
+      node.checkedAt = RUNTIME.epoch;
+      if (node.reads < node.dependencies.length) pruneDependencies(node);
+      if (node.valueState === COMPUTED_VALUE_ERROR)
+        return finishComputedRead(node, reader);
+    }
   }
   if (!reader) return node.value;
   if (reader.type === NODE_TYPE_COMPUTED) {

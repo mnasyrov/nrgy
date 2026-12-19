@@ -42,6 +42,13 @@ recognize the invalidated revision on demand, even across nested caches.
 Reading a computed atom outside a tracked context
 does not register a permanent observer.
 
+An observed computation receives invalidations through its live links.
+When a later write leaves a successful result valid, the next untracked
+read marks that cache as live. Further reads skip epoch and observer checks.
+A tracked read still records its dependency. An input change invalidates
+the result, and losing the last reader restores validation on demand.
+Failed computations remain eligible for retry, even in the same epoch.
+
 A detached read checks shared inputs once per write epoch. In the absence
 of a reset, the first changed input invalidates the path back to the reader.
 The first ten descents use bounded recursion. The iterative walk handles
