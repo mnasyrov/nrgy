@@ -62,11 +62,16 @@ the full ordering logic. Both paths finish invalidation before delivery.
 When the graph and its read order stay stable, repeated writes to an atom
 can reuse the breadth-first order of its consumers. Outside `batch` this
 requires a single effect. The runtime checks the entire list before
-changing any node. A pending update
-or a saved position requires the regular traversal. Attaching a reader,
-removing it or reversing read order discards the cache immediately.
-The cache uses weak atom keys and stores at most 32,768 consumer references
-across all lists.
+changing any node. A pending update or a saved position requires the
+regular traversal.
+
+The cache uses weak atom keys and holds at most 32,768 consumer references.
+For the first 1,024 slots, a weak set tracks every observer list in
+successful routes, including the source. A change to an unrelated list
+leaves warmed routes intact. Attaching or removing a reader or reversing
+read order in any indexed list discards all routes immediately. Larger
+caches and failed route builds revert to invalidation on any link change
+until the next reset.
 
 The common read path updates an existing input in place. Alternating reads
 of two inputs reuse their first positions in the current computation.
@@ -185,10 +190,12 @@ before scheduling the direct one. A nested write from the direct callback
 cannot enqueue the derived effect twice, and unsubscribing can still cancel
 the pending delivery.
 
-Other forks use breadth-first traversal. A list with one reader can skip the
-scan while keeping its place in the queue. Outside a batch, the runtime
-marks pending effects as it encounters them and schedules them only after
-traversal. An earlier callback can still cancel a pending sibling.
+Other forks use a single breadth-first queue of observer lists. The first
+edge to reach a computation marks it stale and enqueues its readers. Later
+edges skip it. Short packed lists can restore order in place, updating
+indices as entries move. The general sort also compacts sparse lists.
+Outside a batch, effects are marked during traversal and scheduled only
+after it finishes. An earlier callback can still cancel a pending sibling.
 
 Inside a `batch`, direct readers of the written atom can go straight to the
 batch queue or a paused scheduler. For computed readers, the traversal

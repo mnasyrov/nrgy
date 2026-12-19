@@ -45,6 +45,128 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
     }
   });
 
+  it('refreshes both warmed routes when a shared branch gains a reader', () => {
+    const a = atom(0);
+    const b = atom(0);
+    const other = atom(0);
+    const shared = compute(() => a() + b());
+    const leaf = compute(() => shared() * 2);
+    const log: string[] = [];
+    const sub = effect(leaf, (v) => log.push('leaf' + v), { sync });
+    runEffects();
+    for (let i = 1; i <= 40; i++) {
+      batch(() => a.set(i));
+      runEffects();
+      batch(() => b.set(i));
+      runEffects();
+    }
+
+    // Changing an unrelated graph must not hide a later edit to either route.
+    const temporary = effect(compute(other), () => {}, { sync });
+    runEffects();
+    temporary.destroy();
+    const direct = effect(shared, (v) => log.push('shared' + v), { sync });
+    runEffects();
+    log.length = 0;
+    batch(() => b.set(41));
+    runEffects();
+    batch(() => a.set(42));
+    runEffects();
+    expect(log).toEqual(['shared81', 'leaf162', 'shared83', 'leaf166']);
+    direct.destroy();
+    sub.destroy();
+    for (const input of [a, b, shared, leaf, other]) expectObservers(input);
+  });
+
+  it('accepts new siblings after warming a former fork with one reader', () => {
+    const root = atom(0);
+    const shared = compute(root);
+    const left = compute(() => shared() + 1);
+    const log: string[] = [];
+    const sub = effect(left, (v) => log.push('left' + v), { sync });
+    const direct = effect(shared, () => {}, { sync });
+    runEffects();
+    root.set(1);
+    runEffects();
+    direct.destroy();
+
+    for (let i = 2; i <= 41; i++) {
+      batch(() => root.set(i));
+      runEffects();
+    }
+    expect(log[log.length - 1]).toBe('left42');
+    const right = compute(() => shared() * 2);
+    const other = effect(right, (v) => log.push('right' + v), { sync });
+    runEffects();
+    log.length = 0;
+    batch(() => root.set(42));
+    runEffects();
+    expect(log).toEqual(['left43', 'right84']);
+    other.destroy();
+    sub.destroy();
+    for (const input of [root, shared, left, right]) expectObservers(input);
+  });
+
+  it('invalidates smaller routes after warming a wide graph', () => {
+    const source = atom(0);
+    const leaf = compute(source);
+    const wide = atom(0);
+    let calls = 0;
+    const first = effect(leaf, () => {}, { sync });
+    const many = Array.from({ length: 513 }, () =>
+      effect(compute(wide), () => calls++, { sync }),
+    );
+    runEffects();
+    for (const input of [source, wide]) {
+      for (let i = 1; i <= 40; i++) {
+        batch(() => input.set(i));
+        runEffects();
+      }
+    }
+    expect(calls).toBe(513 * 41);
+    const values: number[] = [];
+    const second = effect(leaf, (v) => values.push(v), { sync });
+    runEffects();
+    batch(() => source.set(41));
+    runEffects();
+    expect(values).toEqual([40, 41]);
+    first.destroy();
+    second.destroy();
+    for (const sub of many) sub.destroy();
+    for (const input of [source, leaf, wide]) expectObservers(input);
+  });
+
+  it.each([
+    8, 24,
+  ])('repairs read order and indices across %i branches', (count) => {
+    const root = atom(0);
+    const head = compute(root);
+    const branches = Array.from({ length: count }, () => compute(head));
+    for (const branch of branches) branch();
+    const log: number[] = [];
+    const order = branches.map((_, i) => i);
+    const subscriptions = order.map((i) => {
+      const index = count - i - 1;
+      return effect(branches[index], () => log.push(index), { sync });
+    });
+    runEffects();
+    subscriptions[2].destroy();
+    log.length = 0;
+    root.set(1);
+    runEffects();
+    const expected = order.filter((i) => i !== count - 3);
+    expect(log).toEqual(expected);
+    expectObservers(head, count - 1);
+    subscriptions[0].destroy();
+    log.length = 0;
+    root.set(2);
+    runEffects();
+    expect(log).toEqual(expected.slice(0, -1));
+    for (const sub of subscriptions) sub.destroy();
+    expectObservers(head);
+    expectObservers(root);
+  });
+
   it('bounds storage while one reader stays subscribed', () => {
     const source = atom(0);
     const shared = compute(() => source() + 1);
