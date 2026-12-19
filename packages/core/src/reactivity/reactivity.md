@@ -163,9 +163,17 @@ differ from 2.0.0, which kept obsolete links until the next write.
 
 A computation keeps distinct inputs in read order at the front of its list.
 If the order changes, it swaps the matching edge with the next unread one.
-Only the unread suffix needs pruning. Lookup by source gets a `Map` on
-the ninth edge and releases it when at most four edges remain. Reentrant
-writes use their own worklists.
+Only the unread suffix needs pruning. A selector and its computed branch
+can be read repeatedly without searching the unread suffix. A displaced
+input stays available until the computation finishes because a later read
+may still need it. The runtime builds a lookup map on the seventeenth edge
+and releases it when at most four edges remain. Reentrant writes use their
+own worklists.
+
+A detached chain can reuse a saved ordering snapshot for a single input
+when its revision and read order still match and the node has no earlier
+positions to include. The snapshot contains only the revision and position.
+It keeps no link to the previous source.
 
 A change follows a chain of single observers directly. It can also pass
 through two computed branches if their only reader is the same computation.

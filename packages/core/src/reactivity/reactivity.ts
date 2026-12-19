@@ -233,6 +233,23 @@ function includePrevious(
 }
 
 function rememberInputs(current: ComputedNode<any>, revision: Revision): void {
+  // Switching back and forth can detach the same unchanged chain repeatedly.
+  // Reuse its snapshot only if both the revision and read order still match.
+  if (current.dependencies.length === 1 && !current.previousOrder) {
+    const ref = current.dependencies[0];
+    const input = ref.revision!;
+    const previous = revision.snapshot;
+    input.snapshot ??= null;
+    if (
+      previous?.length !== 1 ||
+      previous[0].revision !== input ||
+      previous[0].order !== ref.order
+    ) {
+      revision.snapshot = [{ revision: input, order: ref.order }];
+    }
+    return;
+  }
+
   const inputs: OrderEdge[] = [];
   for (const ref of current.dependencies) {
     const input = ref.revision!;
@@ -1044,8 +1061,9 @@ function reorderInput(
         }
       }
     }
-    // Avoid creating a map for small graphs that switch inputs frequently.
-    if (inputs.length === 8 && !observer.bySource) {
+    // The unread suffix can temporarily hold both sides of a switch.
+    // Scanning short lists costs less than changing the map on every switch.
+    if (inputs.length === 16 && !observer.bySource) {
       observer.bySource = new Map();
       for (const input of inputs) observer.bySource.set(input.source, input);
     }
@@ -1322,12 +1340,15 @@ function getAtomValue<T>(storage: AtomStorage<T>): T {
     if (observer.type === NODE_TYPE_COMPUTED) {
       const pos = observer.reads;
       const inputs = observer.dependencies;
+      // A selector and the chosen branch may alternate many times. Once
+      // both are in the read prefix, the selector needs no slot lookup.
+      if (pos === 2 && inputs[0].source === node) return storage.value;
       const next = inputs[pos];
       if (next?.source === node) {
         readInput(node, observer, next, pos);
       } else if (
         (!pos || inputs[pos - 1].source !== node) &&
-        (pos < 2 || inputs[pos - 2].source !== node)
+        (pos <= 2 || inputs[pos - 2].source !== node)
       ) {
         registerInput(node, observer, next, pos);
       }
@@ -2107,7 +2128,11 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
   if (!reader) return node.value;
   if (reader.type === NODE_TYPE_COMPUTED) {
     const pos = reader.reads;
-    const ref = reader.dependencies[pos];
+    const inputs = reader.dependencies;
+    // The chosen branch is already registered, even when its displaced
+    // predecessor still occupies the next slot. Errors took the path above.
+    if (pos === 2 && inputs[1].source === node) return node.value;
+    const ref = inputs[pos];
     if (ref?.source === node) {
       readInput(node, reader, ref, pos);
       return node.value;

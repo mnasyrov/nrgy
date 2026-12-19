@@ -69,6 +69,157 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
 });
 
 describe('computed lifetimes', () => {
+  it('tracks a repeated selector pair before reading a third input', () => {
+    const gate = atom(false);
+    const a = atom(1);
+    const b = atom(2);
+    const extra = atom(10);
+    const left = compute(a);
+    const right = compute(b);
+    const selected = compute(() => {
+      const pick = () => (gate() ? right() : left());
+      return pick() + pick() + extra();
+    });
+    const seen: number[] = [];
+    const sub = syncEffect(selected, (v) => seen.push(v));
+    gate.set(true);
+    expectObservers(gate, 1);
+    expectObservers(left);
+    expectObservers(right, 1);
+    expectObservers(extra, 1);
+    a.set(5);
+    extra.set(20);
+    b.set(3);
+    expect(seen).toEqual([12, 14, 24, 26]);
+    sub.destroy();
+    for (const input of [gate, a, b, extra, left, right])
+      expectObservers(input);
+  });
+
+  it('reconnects a single-input chain after its source changed while detached', () => {
+    const gate = atom(true);
+    const source = atom(1);
+    const middle = compute(source);
+    const branch = compute(middle);
+    const selected = compute(() => (gate() ? branch() : 0));
+    const seen: number[] = [];
+    const sub = syncEffect(selected, (v) => seen.push(v));
+    gate.set(false);
+    gate.set(true);
+    gate.set(false);
+    for (const input of [source, middle, branch]) expectObservers(input);
+    source.set(2);
+    batch(() => {
+      gate.set(true);
+      expect(selected()).toBe(2);
+      source.set(3);
+    });
+    expect(seen).toEqual([1, 0, 1, 0, 3]);
+    sub.destroy();
+    for (const input of [gate, source, middle, branch]) expectObservers(input);
+  });
+
+  it('preserves distinct inputs when a switching graph grows and shrinks', () => {
+    const width = atom(14);
+    const sources = Array.from({ length: 18 }, (_, i) => atom(i + 1));
+    const inputs = sources.map((read) => compute(read));
+    const total = compute(() => {
+      const size = width();
+      let sum = 0;
+      for (let i = size - 1; i >= 0; --i) sum += inputs[i]();
+      return sum + inputs[size - 1]();
+    });
+    const seen: number[] = [];
+    const sub = syncEffect(total, (v) => seen.push(v));
+    const sizes = [15, 16, 17, 3, 18];
+    for (const size of sizes) {
+      width.set(size);
+      inputs.forEach((input, i) => expectObservers(input, i < size ? 1 : 0));
+    }
+    expect(seen).toEqual([14, ...sizes].map((n) => (n * (n + 1)) / 2 + n));
+    sub.destroy();
+    for (const input of [width, ...sources, ...inputs]) expectObservers(input);
+  });
+
+  it('keeps the order of a displaced input read later in the same pass', () => {
+    const insert = atom(false);
+    const a = atom(1);
+    const b = atom(10);
+    const left = compute(a);
+    const right = compute(b);
+    const selected = compute(() => (insert() ? right() + left() : left()));
+    const sibling = compute(left);
+    const log: string[] = [];
+    const sub = syncEffect(selected, (v) => log.push('selected' + v));
+    const other = syncEffect(sibling, (v) => {
+      log.push('sibling' + v);
+      if (v === 2) sub.destroy();
+    });
+    insert.set(true);
+    expectObservers(left, 2);
+    log.length = 0;
+    a.set(2);
+    expect(log).toEqual(['selected12', 'sibling2']);
+    other.destroy();
+    for (const input of [insert, a, b, left, right, selected, sibling])
+      expectObservers(input);
+  });
+
+  it('keeps a shared input active across a switch between its readers', () => {
+    const first = atom(true);
+    const old = atom(1);
+    const current = atom(2);
+    const shared = compute(() => ({ value: first() ? old() : current() }));
+    const left = compute(shared);
+    const right = compute(shared);
+    const branch = atom(true);
+    const selected = compute(() => (branch() ? left() : right()));
+    const seen: number[] = [];
+    const sub = syncEffect(selected, (v) => seen.push(v.value));
+    first.set(false);
+    branch.set(false);
+    expectObservers(left);
+    expectObservers(right, 1);
+    expectObservers(shared, 1);
+    // The shared node never lost its last reader. Its previous atom can
+    // still invalidate it once, even though the route to the effect changed.
+    expectObservers(old, 1);
+    old.set(3);
+    expect(seen).toEqual([1, 2, 2]);
+    expectObservers(old);
+    sub.destroy();
+    for (const input of [first, current, shared, left, right, branch, selected])
+      expectObservers(input);
+  });
+
+  it('drops the previous input when its replacement fails', () => {
+    const mode = atom(0);
+    const a = atom(1);
+    const b = atom(0);
+    const left = compute(a);
+    const right = compute(() => {
+      const value = b();
+      if (!value) throw new Error('offline');
+      return value;
+    });
+    const selected = compute(() => (mode() ? right() : left()));
+    const seen: Array<number | string> = [];
+    const sub = syncEffect(selected, (value) => seen.push(value), {
+      onError: () => seen.push('error'),
+      onDestroy: () => seen.push('destroy'),
+    });
+    mode.set(1);
+    expectObservers(left);
+    expectObservers(a);
+    a.destroy();
+    b.set(2);
+    b.destroy();
+    expect(seen).toEqual([1, 'error', 2, 'destroy']);
+    sub.destroy();
+    for (const input of [mode, a, b, left, right, selected])
+      expectObservers(input);
+  });
+
   it('tracks a new computed branch even when its first value is equal', () => {
     const first = atom(true);
     const a = atom(1);
