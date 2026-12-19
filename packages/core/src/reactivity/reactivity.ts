@@ -1019,7 +1019,10 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
     // Compaction guarantees that the last reader owns the only slot.
     // Keep the empty list to distinguish a former reader from a cold one.
     items.pop();
-    return 'dependencies' in source ? source : undefined;
+    if ('dependencies' in source) return source;
+    // An unindexed atom may still have a warmup counter.
+    traversals?.delete(source);
+    return undefined;
   }
 
   removeSlot(list, index);
@@ -1051,6 +1054,7 @@ function removeEffect(ref: ObserverRef): void {
   list.flags = 0;
   list.items.pop();
   if ('dependencies' in source) releaseRoot(source);
+  else traversals?.delete(source);
 }
 
 function removeSlot(list: Observers, index: number): void {
@@ -1201,9 +1205,9 @@ function reorderInput(
         }
       }
     }
-    // The unread suffix can temporarily hold both sides of a switch.
-    // Scanning short lists costs less than changing the map on every switch.
-    if (inputs.length === 16 && !observer.bySource) {
+    // Displaced and retired inputs can temporarily inflate a short list.
+    // Cap the scan even if every new input is inserted near the front.
+    if ((pos >= 16 || inputs.length >= 24) && !observer.bySource) {
       observer.bySource = new Map();
       for (const input of inputs) observer.bySource.set(input.source, input);
     }
@@ -1472,6 +1476,7 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
   }
 
   let failure = destroyObserverRefs(node);
+  traversals?.delete(node);
   try {
     storage.onDestroy?.();
   } catch (error) {

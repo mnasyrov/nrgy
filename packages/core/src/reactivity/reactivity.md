@@ -100,6 +100,8 @@ during warmup can also discard write counters before any route is built.
 If two consecutive edits to empty lists discard only counters and
 each follows at least 16 writes after cooldown, the next table starts
 with an empty weak index. Unrelated edits then preserve the counters.
+Removing an atom’s last reader or destroying the atom deletes its own
+warmup counter, even when other routes in the table remain valid.
 This table indexes every list from the first route up to the same limit.
 Attaching or removing a reader or reversing read order on an indexed
 list still discards the table immediately. A failed route build restores
@@ -214,9 +216,14 @@ If the order changes, it swaps the matching edge with the next unread one.
 Only the unread suffix needs pruning. A selector and its computed branch
 can be read repeatedly without searching the unread suffix. A displaced
 input stays available until the computation finishes because a later read
-may still need it. The runtime builds a lookup map on the seventeenth edge
-and releases it when at most four edges remain. Reentrant writes use their
-own worklists.
+may still need it. When adding an input, the runtime builds a lookup map
+if the computation has already read 16 distinct inputs in this pass or
+the list already holds 24 edges. A short branch switch can temporarily
+keep both displaced and retired edges in the suffix. Counting reads avoids
+indexing that temporary growth. The limit on list length bounds linear
+searches even when each new input is inserted near the front. The runtime
+releases the map when at most four edges remain. Reentrant writes use
+their own worklists.
 
 A detached chain can reuse a saved ordering snapshot for a single input
 when its revision and read order still match and the node has no earlier

@@ -89,3 +89,51 @@ describe('editing warmed routes across the index limit', () => {
     expect(changes).toEqual([42, 44]);
   });
 });
+
+describe('releasing a source during route warmup', () => {
+  it.each([
+    'computed',
+    'direct',
+    'destroy',
+  ])('reconnects after the last reader leaves via %s', (mode) => {
+    const scope = createScope();
+    try {
+      const hot = warmRoutes(scope)[0];
+      const input = atom(0);
+      const alternate = atom(3);
+      const switched = atom(false);
+      const view = compute(() => (switched() ? alternate() : input()));
+      const before: number[] = [];
+      const after: number[] = [];
+      const first = scope.syncEffect(view, (v) => before.push(v));
+      input.set(1);
+
+      // One write started a counter, but the route is still cold.
+      if (mode === 'destroy') input.destroy();
+      else {
+        const last =
+          mode === 'direct' ? scope.syncEffect(input, () => {}) : undefined;
+        first.destroy();
+        last?.destroy();
+      }
+      switched.set(true);
+      input.set(2);
+      scope.syncEffect(view, (v) => after.push(v));
+      batch(() => {
+        hot.source.set(41);
+        alternate.set(4);
+        hot.source.set(42);
+      });
+      expect(hot.seen.slice(-2)).toEqual([40, 42]);
+      expect(after).toEqual([3, 4]);
+      if (mode !== 'destroy') {
+        switched.set(false);
+        input.set(5);
+        expect(after).toEqual([3, 4, 2, 5]);
+      }
+      expect(before).toEqual([0, 1]);
+    } finally {
+      scope.destroy();
+    }
+  });
+});
