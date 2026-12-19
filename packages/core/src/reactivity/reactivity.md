@@ -229,6 +229,17 @@ wait for traversal to finish so that all affected revision positions are
 known. Direct effects compare value versions without allocating input
 markers.
 
+For a group of direct effects, the observer slots are the effect nodes.
+The runtime remembers the last such group scheduled in the current batch.
+A second write can skip the group while all schedulers are paused and no
+reader has attached or read again. Removing readers only narrows the group.
+A computed reader forces ordinary traversal. The outer batch clears the
+reference before delivery resumes, even on failure.
+
+Removing the last element of a packed group needs only a pop. Every other
+reader keeps its position. A sparse tail still goes through the usual
+compaction check.
+
 Both getters check the expected input slot first. A match reactivates the
 edge and contributes to the dependency mask on every pass. Consecutive
 reads of the same input need no further lookup.

@@ -83,6 +83,8 @@ type PreviousOrder =
   | { revision: Revision; order: number }
   | Map<Revision, number>;
 
+// A registered effect occupies its own slot in the source's list.
+type EffectRef = EffectNode<any> & ObserverRef;
 type Source = AtomNode | ComputedNode<any>;
 const UNORDERED = 1;
 const EFFECT_STEP = 2;
@@ -692,6 +694,8 @@ export class Runtime {
   /** @readonly */
   batchLock: number = 0;
   private batchStart = 0;
+  // Only the last group of direct effects, until the outer batch exits.
+  scheduledGroup: Observers | undefined;
   orderingBatch = false;
   earlierWrites: Revision[] | undefined;
   private readonly batchQueue: BatchEntry[] = [];
@@ -744,6 +748,8 @@ export class Runtime {
       this.batchLock--;
 
       if (this.batchLock === 0) {
+        // Delivery may immediately start another batch on the same source.
+        this.scheduledGroup = undefined;
         if (this.orderingBatch) this.flushBatch();
         runSchedulers(
           this.syncScheduler.resume,
@@ -930,7 +936,7 @@ function attach(ref: ObserverRef): ComputedNode<any> | undefined {
   if (ref.index >= 0) return undefined;
   const source = ref.source;
   let list = source.observerRefs;
-  forgetTraversals(list);
+  if (traversals) forgetTraversals(list);
   if (!list) {
     ref.index = 0;
     list = {
@@ -990,7 +996,7 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
   const list = source.observerRefs;
   if (!list || list.items[index] !== ref) return undefined;
 
-  forgetTraversals(list);
+  if (traversals) forgetTraversals(list);
   const items = list.items;
   ref.index = -1;
 
@@ -1018,7 +1024,10 @@ function removeEffect(ref: ObserverRef): void {
     list.flags -= EFFECT_STEP;
     const items = list.items;
     const length = items.length;
-    if (length > 16 && index + 1 < length) {
+    if (index === length - 1 && length === list.live + 1) {
+      // Removing a packed tail cannot change any remaining position.
+      items.pop();
+    } else if (length > 16 && index + 1 < length) {
       items[index] = undefined;
       if (list.live * 2 <= length) compactObservers(list);
     } else removeSlot(list, index);
@@ -1112,7 +1121,7 @@ function recordRead(ref: ObserverRef, source: Source): void {
   // The first inversion already invalidated any route through this list.
   if (index < list.lastRead && !(list.flags & UNORDERED)) {
     list.flags += UNORDERED;
-    forgetTraversals(list);
+    if (traversals) forgetTraversals(list);
   }
   list.lastRead = index;
   list.lastOrder = order;
@@ -1238,7 +1247,7 @@ function registerEffect(source: Source, observer: EffectNode<any>): void {
   observer.node = observer;
   observer.source = source;
   observer.order = RUNTIME.nextOrder++;
-  const ref = observer as EffectNode<any> & ObserverRef;
+  const ref = observer as EffectRef;
   observer.ref = ref;
   // Count effects only when their single edge is attached or removed.
   const root = attach(ref);
@@ -1365,7 +1374,7 @@ function takeObservers(
   }
 
   // Detach the list before callbacks can remove siblings during teardown.
-  forgetTraversals(list);
+  if (traversals) forgetTraversals(list);
   sourceNode.observerRefs = undefined;
   if (list.flags & UNORDERED) restoreOrder(list);
   // Snapshot membership before the first onDestroy can update a sibling.
@@ -1644,8 +1653,8 @@ const INDEXED_SLOTS = 1024;
 // Undefined during warmup, null when the table needs global invalidation.
 let cachedLists: WeakSet<Observers> | undefined | null;
 
+// Callers exclude a missing table before entering this invalidation path.
 function forgetTraversals(list: Observers | undefined): void {
-  if (!traversals) return;
   if (cachedLists && (!list || !cachedLists.has(list))) return;
   cachedLists = undefined;
   traversals = undefined;
@@ -1876,15 +1885,19 @@ function propagateBranches(
 ): void {
   const terminal = first.flags >= first.live * EFFECT_STEP;
   if (batchRoot && terminal) {
-    // The batch pauses all schedulers. Mark direct subscriptions in their
-    // original order without allocating either a traversal or a delivery queue.
+    // Paused schedulers keep the entire group dirty. Removal leaves a
+    // subset of that group, while attachment or a fresh read sets lastRead
+    // to a slot index. Never skip a mixed list with computed readers.
+    if (first === RUNTIME.scheduledGroup && first.lastRead === -1) return;
     if (first.flags & UNORDERED) restoreOrder(first);
     first.lastRead = -1;
     const items = first.items;
     for (let i = 0; i < items.length; i++) {
       const ref = items[i];
-      if (ref) notifyEffect(ref.node as EffectNode<any>);
+      // Effect edges are the effects themselves. Sparse slots are empty.
+      if (ref) notifyEffect(ref as EffectRef);
     }
+    RUNTIME.scheduledGroup = first;
     return;
   }
 
@@ -1931,7 +1944,7 @@ function markBranches(
           // A single live effect owns the only slot after compaction.
           if (next.flags === EFFECT_STEP && next.live === 1) {
             next.lastRead = -1;
-            const effect = next.items[0]!.node as EffectNode<any>;
+            const effect = next.items[0]! as EffectRef;
             if (!effect.dirty && !effect.isDestroyed) {
               effect.dirty = true;
               queue.push(effect);
@@ -2637,7 +2650,7 @@ export function destroyEffect<T>(node: EffectNode<T>): void {
   node.action = undefined;
   node.onError = undefined;
   if (node.ref) {
-    removeEffect(node as EffectNode<any> & ObserverRef);
+    removeEffect(node as EffectRef);
     node.ref = undefined;
     node.source = undefined;
   }
