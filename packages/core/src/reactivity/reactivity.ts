@@ -870,7 +870,17 @@ export function getSourceAtomNodeLabel(node: {
 // retains its own cache and the versions needed to validate it on demand.
 function connect(ref: ObserverRef): void {
   const root = attach(ref);
-  if (root) updateUpstream(root, true);
+  if (root) {
+    updateUpstream(root, true);
+    // This successful read now has a complete reverse path. The last
+    // detach restores lazy validation before any unobserved write.
+    if (
+      root.status === COMPUTED_STATUS_STABLE &&
+      root.valueState === COMPUTED_VALUE_SET &&
+      root.checkedAt === RUNTIME.epoch
+    )
+      root.status = COMPUTED_STATUS_LIVE;
+  }
 }
 
 function disconnect(ref: ObserverRef): void {
@@ -1567,8 +1577,8 @@ function commitAtomValue(node: AtomNode): void {
   propagateAtomChanges(node, revision);
 }
 
-// A pair of branches that immediately rejoin has no independent readers.
-// Invalidate both before continuing from the common consumer.
+// Two sole-reader paths can meet either at one of the two readers or
+// at a third computation. In both cases there is one path to effects.
 function invalidateJoinedBranches(
   list: Observers,
   left: ComputedNode<any>,
@@ -1585,8 +1595,20 @@ function invalidateJoinedBranches(
   const rightRefs = right.observerRefs;
   if (rightRefs?.items.length !== 1) return;
   const join = leftRefs.items[0]!.node;
+  const peer = rightRefs.items[0]!.node;
+  if (join === right || peer === left) {
+    // One reader also depends on the other. Preserve breadth-first
+    // marking order even if the first subscription was out of order.
+    const downstream = join === right ? right : left;
+    if (list.flags & UNORDERED) restoreOrder(list);
+    list.lastRead = leftRefs.lastRead = rightRefs.lastRead = -1;
+    const epoch = RUNTIME.epoch;
+    invalidate(list.items[0]!.node as ComputedNode<any>, epoch);
+    invalidate(list.items[1]!.node as ComputedNode<any>, epoch);
+    return downstream;
+  }
   if (
-    join !== rightRefs.items[0]!.node ||
+    join !== peer ||
     join.type !== NODE_TYPE_COMPUTED ||
     join.status === COMPUTED_STATUS_STALE
   ) {

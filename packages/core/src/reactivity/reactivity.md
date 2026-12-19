@@ -61,6 +61,17 @@ During propagation, a computed revision without an order snapshot needs
 only a stale flag and a change epoch. Marked revisions still go through
 the full ordering logic. Both paths finish invalidation before delivery.
 
+A computation can read an atom both directly and through another
+computation. If these two readers each have a single consumer, the
+runtime can mark both in read order and continue from the downstream
+reader. An independent subscriber on either reader requires the general
+traversal.
+
+When a selected input becomes active, the runtime can reuse a successful
+read from the current write epoch once the reverse links are in place.
+Removing the last reader restores lazy validation. Failed reads still
+retry on the next access.
+
 When the graph and its read order stay stable, repeated writes to an atom
 can reuse the breadth-first order of its consumers. The runtime checks
 the computations on the route first. A pending computation or a saved
