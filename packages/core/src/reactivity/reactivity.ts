@@ -860,7 +860,23 @@ function connect(ref: ObserverRef): void {
 
 function disconnect(ref: ObserverRef): void {
   const root = detach(ref);
-  if (root) updateUpstream(root, false);
+  if (!root) return;
+
+  // A private computation often has just one input and no saved order.
+  // Keep its forward edge for lazy reads, but release the reverse edge.
+  if (
+    root.reads === 1 &&
+    root.dependencies.length === 1 &&
+    !root.previousOrder &&
+    root.revision?.snapshot === undefined
+  ) {
+    const next = detach(root.dependencies[0]);
+    if (root.status === COMPUTED_STATUS_LIVE)
+      root.status = COMPUTED_STATUS_STABLE;
+    if (next) updateUpstream(next, false);
+  } else {
+    updateUpstream(root, false);
+  }
 }
 
 // A long chain can have been cached one node at a time before subscription.
@@ -955,48 +971,69 @@ function restoreOrder(list: Observers): void {
 }
 
 function detach(ref: ObserverRef): ComputedNode<any> | undefined {
+  const index = ref.index;
+  if (index < 0) return undefined;
   const source = ref.source;
   const list = source.observerRefs;
-  if (!list || ref.index < 0 || list.items[ref.index] !== ref) return undefined;
+  if (!list || list.items[index] !== ref) return undefined;
 
   forgetTraversals(list);
-  if (list.items.length === 1) {
-    list.items.pop();
-    ref.index = -1;
-    list.live = 0;
+  const items = list.items;
+  ref.index = -1;
+  if (--list.live === 0) {
+    // Compaction guarantees that the last reader owns the only slot.
+    // Keep the empty list to distinguish a former reader from a cold one.
+    items.pop();
     return 'dependencies' in source ? source : undefined;
   }
-  if (ref.index === list.items.length - 1) {
-    list.items.pop();
-  } else if (list.items.length <= 16 && list.live === list.items.length) {
+
+  const length = items.length;
+  if (index === length - 1) {
+    items.pop();
+  } else if (length <= 16 && list.live === length - 1) {
     // Short lists change often. Keep them packed and maintain read order.
-    for (let i = ref.index; i + 1 < list.items.length; i++) {
-      const next = list.items[i + 1]!;
-      list.items[i] = next;
+    for (let i = index; i + 1 < length; i++) {
+      const next = items[i + 1]!;
+      items[i] = next;
       next.index = i;
     }
-    list.items.pop();
+    items.pop();
   } else {
-    list.items[ref.index] = undefined;
+    items[index] = undefined;
   }
-  ref.index = -1;
-  list.live--;
 
-  // Keep notification order. Compact only when at least half the slots
-  // are free, so removing a large set of readers takes linear time.
-  if (list.items.length && list.live * 2 <= list.items.length) {
-    let write = 0;
-    for (let i = 0; i < list.items.length; i++) {
-      const entry = list.items[i];
-      if (entry) {
-        entry.index = write;
-        list.items[write++] = entry;
-      }
+  if (list.live * 2 <= items.length) compactObservers(list);
+  return undefined;
+}
+
+// Preserve notification order. Moving entries only when at least half
+// the slots are free keeps the total cost of removing all readers linear.
+function compactObservers(list: Observers): void {
+  const items = list.items;
+  const gaps = items.length - list.live;
+  let read = 0;
+  while (read < gaps && !items[read]) read++;
+
+  // Removing readers in subscription order leaves a contiguous suffix.
+  if (read === gaps) {
+    for (let i = 0; i < list.live; i++) {
+      const entry = items[i + gaps]!;
+      items[i] = entry;
+      entry.index = i;
     }
-    list.items.length = write;
+    items.length = list.live;
+    return;
   }
 
-  return list.live === 0 && 'dependencies' in source ? source : undefined;
+  let write = 0;
+  for (; read < items.length; read++) {
+    const entry = items[read];
+    if (entry) {
+      entry.index = write;
+      items[write++] = entry;
+    }
+  }
+  items.length = write;
 }
 
 // A computation may return a mutated object with the same identity.

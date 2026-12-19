@@ -267,6 +267,21 @@ When a packed list has at most 16 observers, removing a link shifts later
 entries and updates their reverse indices immediately. Longer lists
 release the slot immediately and defer compaction.
 
+Once at least half of the slots are free, the runtime compacts the list.
+If all gaps are at the front, it moves the remaining readers as a single
+run. Otherwise it skips holes while copying. Both paths preserve delivery
+order and repair reverse indices. The last reader always occupies the only
+remaining slot. Removing it leaves an empty list so a later subscription
+can distinguish a detached computation from one that was never observed.
+
+When that reader leaves a computation with a single fully read input and
+no order history to save, the runtime detaches the input directly. The
+computation keeps its forward edge to validate the cache on a later read.
+The runtime clears the live cache flag. It continues upstream only when
+the input is itself a computation that just lost its last reader.
+Branch history and unused inputs still require the full traversal. All
+reverse links for this subscription are gone before `onDestroy` runs.
+
 ## Errors during delivery and teardown
 
 When an effect's `onError` throws, the runtime finishes scheduling pending

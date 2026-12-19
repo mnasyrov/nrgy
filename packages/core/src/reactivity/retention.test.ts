@@ -45,6 +45,127 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
     }
   });
 
+  it('disconnects a live single input before a throwing cleanup reconnects it', () => {
+    const source = atom(0);
+    const unrelated = atom(0);
+    const view = compute(source);
+    const log: number[] = [];
+    const failure = new Error('cleanup');
+    let cleanups = 0;
+    let stop: (() => void) | undefined;
+    const { destroy } = effect(view, (v) => log.push(v), {
+      sync,
+      onDestroy() {
+        cleanups++;
+        destroy();
+        expectObservers(view);
+        expectObservers(source);
+        source.set(1);
+        expect(view()).toBe(1);
+        stop = effect(view, (v) => log.push(v), { sync }).destroy;
+        throw failure;
+      },
+    });
+    runEffects();
+    // An untracked read in a later epoch promotes the active cache.
+    unrelated.set(1);
+    expect(view()).toBe(0);
+    expect(destroy).toThrow(failure);
+    destroy();
+    runEffects();
+    source.set(2);
+    runEffects();
+    expect(cleanups).toBe(1);
+    expect(log).toEqual([0, 1, 2]);
+    stop?.();
+    expectObservers(view);
+    expectObservers(source);
+  });
+
+  it.each([
+    'prefix',
+    'alternate',
+  ])('compacts %s removals when the tail leaves', (pattern) => {
+    const source = atom(0);
+    const view = compute(source);
+    const log: number[] = [];
+    const indices = Array.from({ length: 65 }, (_, i) => i);
+    const remove = indices
+      .slice(0, 32)
+      .map((i) => (pattern === 'prefix' ? i : 2 * i));
+    const keep = indices.filter((i) => i < 64 && !remove.includes(i));
+    const off: (() => void)[] = indices.map(
+      (i) =>
+        effect(
+          view,
+          (v) => {
+            if (v === 0) return;
+            log.push(i);
+            if (i === keep[0]) off[keep[1]]();
+          },
+          { sync },
+        ).destroy,
+    );
+    runEffects();
+    for (const index of remove) off[index]();
+    expectObservers(view, 33, 65);
+    // Popping the final slot also crosses the compaction threshold.
+    off[64]();
+    expectObservers(view, 32);
+    const extra = effect(
+      view,
+      (v) => {
+        if (v) log.push(65);
+      },
+      { sync },
+    );
+    runEffects();
+    source.set(1);
+    runEffects();
+    expect(log).toEqual([keep[0], ...keep.slice(2), 65]);
+    expectObservers(view, 32, 33);
+    for (const destroy of off) destroy();
+    expectObservers(view, 1);
+    extra.destroy();
+    expectObservers(view);
+    expectObservers(source);
+  });
+
+  it('saves the former input order when the last temporary reader leaves', () => {
+    const gate = atom(true);
+    const previous = atom(0);
+    const current = atom(0);
+    const former = compute(previous);
+    const selected = compute(() => (gate() ? former() : current()));
+    const log: string[] = [];
+    const sub = effect(selected, (v) => log.push('value' + v), { sync });
+    const temporary = effect(former, () => {}, { sync });
+    const direct = effect(
+      current,
+      (v) => {
+        log.push('direct' + v);
+        if (v) sub.destroy();
+      },
+      { sync },
+    );
+    runEffects();
+    gate.set(false);
+    runEffects();
+    temporary.destroy();
+    expectObservers(previous);
+    expectObservers(former);
+    log.length = 0;
+    batch(() => {
+      previous.set(1);
+      current.set(1);
+    });
+    runEffects();
+    expect(log).toEqual(['value1', 'direct1']);
+    direct.destroy();
+    for (const input of [gate, previous, current, former, selected])
+      expectObservers(input);
+  });
+
   it('refreshes all read positions while a sort is pending', () => {
     const source = atom(0);
     const head = compute(source);
