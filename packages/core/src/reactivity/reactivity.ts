@@ -67,6 +67,9 @@ export type ObserverRef = {
 // Readers share a marker only for the revision they actually observed.
 // A lazy parent can skip many resets without a log of prior revisions.
 type Revision = {
+  // A detached reader proved the path below this revision has no
+  // former positions. Recomputing the input replaces this marker.
+  plainChain?: true;
   changedAt: number;
   cleared?: boolean;
   // Undefined for ordinary reads, null while a former reader may need a
@@ -687,6 +690,8 @@ export class Runtime {
   nextOrder = 1;
   // Fixed-size write history contains only bit masks, never sources.
   readonly recentMasks = new Int32Array(32);
+  // Last write that consumed a tracked atom revision per low mask bit.
+  readonly lastInputWrite = new Float64Array(16);
 
   /** @readonly */
   activeObserver: ObserverNode | undefined;
@@ -1554,6 +1559,9 @@ function commitAtomValue(node: AtomNode): void {
 
   const revision = node.revision;
   if (revision) {
+    // The first write after a tracked read invalidates every reader of
+    // this revision. Further writes have no new readers until revisionOf.
+    RUNTIME.lastInputWrite[node.id & 15] = RUNTIME.epoch;
     if (revision.snapshot !== undefined) {
       revision.changedBeforeRead = RUNTIME.nextOrder;
       if (RUNTIME.batchLock) {
@@ -2160,13 +2168,46 @@ function resetComputed<T>(node: ComputedNode<T>): void {
   node.previousOrder = undefined;
 }
 
-// Each source contributes one bit in each half of the mask. A write
-// can affect a reader only when both bits are present. False positives
-// fall through to exact revision checks, just like resets and long gaps.
+// A long gap normally requires validating every dependency. Even if the
+// value is unchanged, advancing a child's checkedAt can expire a former
+// position used during batch delivery. Skip only a proven plain chain.
+function unchangedChain(node: ComputedNode<any>, since: number): boolean {
+  if (node.inputMask === -1 || node.dependencies.length !== 1) return false;
+  let bits = node.inputMask & 0xffff;
+  while (bits) {
+    const bit = 31 - Math.clz32(bits);
+    if (RUNTIME.lastInputWrite[bit] > since) return false;
+    bits ^= 1 << bit;
+  }
+
+  const first = node.dependencies[0];
+  if ('state' in first.source) return true;
+  const marker = first.revision!;
+  if (marker !== first.source.revision) return false;
+  if (marker.plainChain) return true;
+
+  // Limit speculative work on long paths and cycles. The marker stores
+  // no node references and is shared by all readers of this input.
+  let current = first.source;
+  for (let depth = 0; depth < 32; depth++) {
+    if (current.previousOrder || current.dependencies.length !== 1)
+      return false;
+    const input = current.dependencies[0].source;
+    if ('state' in input) {
+      marker.plainChain = true;
+      return true;
+    }
+    current = input;
+  }
+  return false;
+}
+
+// Each source contributes one bit in each half of the mask. For recent
+// writes both bits must match before checking exact revisions.
 function unaffectedByWrites(node: ComputedNode<any>, epoch: number): boolean {
   const since = node.checkedAt;
-  if (since < lastDestruction || epoch - since > 32 || epoch <= since)
-    return false;
+  if (since < lastDestruction || epoch <= since) return false;
+  if (epoch - since > 32) return unchangedChain(node, since);
   const mask = node.inputMask;
   do {
     const changed = RUNTIME.recentMasks[epoch & 31];

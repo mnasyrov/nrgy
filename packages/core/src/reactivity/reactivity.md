@@ -322,11 +322,21 @@ direct and indirect inputs, including retired inputs that can still
 invalidate an active child. Each source sets one bit in each half of a
 32-bit mask. A write can affect the reader only if both bits are present.
 The runtime stores the last 32 write masks in a ring without references to
-sources. A possible match, a longer gap or a reset requires exact revision
-checks. Validation walks the graph iteratively,
-without retaining a path after it returns. Source teardown requires
-checking all inputs to avoid applying an equality function to a cleared
-value. A successful read after an error rebuilds the mask.
+sources. For longer intervals it also records the most recent write that
+consumed an atom revision for each of the 16 low bits. Further writes to
+that atom have no new readers until another tracked read creates a revision.
+
+A detached reader with one input may skip validation after a long interval
+if no matching bit was written and the path below that input is a plain
+chain. The runtime checks up to 32 computed nodes for a single input and
+no former positions, then caches the result on the input revision. Its
+replacement discards the proof. Advancing a child's validation epoch can
+expire a former position used by batch delivery, so other paths retain
+exact checks. A reset always requires checking the actual revisions.
+Validation walks the graph iteratively without retaining a path after it
+returns. Source teardown requires checking all inputs to avoid applying
+an equality function to a cleared value. A successful read after an error
+rebuilds the mask.
 
 Removing the last slot shortens the list immediately. For other positions,
 a packed list of up to 16 slots shifts later entries and updates their
