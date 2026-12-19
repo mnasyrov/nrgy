@@ -833,6 +833,7 @@ function updateUpstream(root: ComputedNode<any>, active: boolean): void {
 
 function attach(ref: ObserverRef): ComputedNode<any> | undefined {
   if (ref.index >= 0) return undefined;
+  forgetTraversals();
   const source = ref.source;
   let list = source.observerRefs;
   if (!list) {
@@ -895,6 +896,13 @@ function detach(ref: ObserverRef): ComputedNode<any> | undefined {
   const list = source.observerRefs;
   if (!list || ref.index < 0 || list.items[ref.index] !== ref) return undefined;
 
+  forgetTraversals();
+  if (list.items.length === 1) {
+    list.items.pop();
+    ref.index = -1;
+    list.live = 0;
+    return 'dependencies' in source ? source : undefined;
+  }
   if (ref.index === list.items.length - 1) {
     list.items.pop();
   } else if (list.items.length <= 16 && list.live === list.items.length) {
@@ -962,7 +970,10 @@ function recordRead(ref: ObserverRef): void {
 
   // A nonnegative reverse index belongs to a live observer list.
   const list = ref.source.observerRefs!;
-  if (index < list.lastRead) list.unordered = true;
+  if (index < list.lastRead) {
+    list.unordered = true;
+    forgetTraversals();
+  }
   list.lastRead = index;
   list.lastOrder = order;
 }
@@ -1047,7 +1058,8 @@ function reorderInput(
   return ref;
 }
 
-// The getter has already checked the expected slot and the previous input.
+// The getter has checked the expected slot and the last two distinct
+// inputs. Alternating reads can reuse both positions without a search.
 function registerInput(
   source: Source,
   observer: ComputedNode<any>,
@@ -1203,6 +1215,7 @@ function takeObservers(
   }
 
   // Detach the list before callbacks can remove siblings during teardown.
+  forgetTraversals();
   sourceNode.observerRefs = undefined;
   if (list.unordered) restoreOrder(list);
   // Snapshot membership before the first onDestroy can update a sibling.
@@ -1297,15 +1310,18 @@ function getAtomValue<T>(storage: AtomStorage<T>): T {
   const node = storage.node;
   const observer = RUNTIME.activeObserver;
   if (observer && node.state === ATOM_STATE_ALIVE) {
-    // Check the expected slot and consecutive reads here and in
-    // getComputedValue. Both paths share all edge updates in readInput.
+    // Check the same prefix as finishComputedRead. Both paths share
+    // the actual edge updates in readInput.
     if (observer.type === NODE_TYPE_COMPUTED) {
       const pos = observer.reads;
       const inputs = observer.dependencies;
       const next = inputs[pos];
       if (next?.source === node) {
         readInput(node, observer, next, pos);
-      } else if (!pos || inputs[pos - 1].source !== node) {
+      } else if (
+        (!pos || inputs[pos - 1].source !== node) &&
+        (pos < 2 || inputs[pos - 2].source !== node)
+      ) {
         registerInput(node, observer, next, pos);
       }
     } else {
@@ -1498,11 +1514,112 @@ function notifyMixedPair(
   return true;
 }
 
-// Notify all observers of this producer that its value is changed
+// Repeated writes to the same atom can visit the same consumers through
+// many different inputs. Cache the breadth-first order only while the
+// reverse links and their order stay unchanged. A weak key alone would
+// still retain a removed consumer when its source outlives it.
+// Bound the total across overlapping routes, including wide graphs.
+const TRAVERSAL_LIMIT = 32768;
+const WARMUP_WRITES = 8;
+type Traversal = { nodes: ComputedNode<any>[]; effects: EffectNode<any>[] };
+let traversals: WeakMap<AtomNode, Traversal | number> | undefined;
+let availableSlots = 0;
+let nextTraversalEpoch = 0;
+
+function forgetTraversals(): void {
+  if (!traversals) return;
+  traversals = undefined;
+  // A selector can switch on every write. Wait several writes before
+  // allocating the next table, even if the next write changes it again.
+  nextTraversalEpoch = RUNTIME.epoch + WARMUP_WRITES;
+}
+
+function buildTraversal(first: Observers): Traversal | undefined {
+  const nodes: ComputedNode<any>[] = [];
+  const effects: EffectNode<any>[] = [];
+  const seen = new Set<ComputedNode<any>>();
+  // Each computed in the queue owns the next list in breadth-first order.
+  for (let i = -1; i < nodes.length; i++) {
+    const list = i < 0 ? first : nodes[i].observerRefs;
+    if (!list || list.unordered) return;
+    for (const ref of list.items) {
+      if (!ref) continue;
+      const node = ref.node;
+      if (node.type === NODE_TYPE_EFFECT) {
+        effects.push(node);
+      } else if (!seen.has(node)) {
+        seen.add(node);
+        nodes.push(node);
+      }
+      if (nodes.length + effects.length > availableSlots) return;
+    }
+  }
+  if (!nodes.length) return;
+  availableSlots -= nodes.length + effects.length;
+  return { nodes, effects };
+}
+
+function replayTraversal(source: AtomNode): boolean {
+  if (RUNTIME.epoch < nextTraversalEpoch) return false;
+  if (!traversals) {
+    traversals = new WeakMap();
+    availableSlots = TRAVERSAL_LIMIT;
+  }
+  let route = traversals.get(source);
+  if (route === undefined || typeof route === 'number') {
+    // Count writes per source. A sentinel above the threshold skips
+    // further attempts on oversized routes until the graph changes.
+    const writes = route ?? 0;
+    if (writes < WARMUP_WRITES) {
+      traversals.set(source, writes + 1);
+      return false;
+    }
+    if (writes > WARMUP_WRITES) return false;
+    route = buildTraversal(source.observerRefs!);
+    traversals.set(source, route ?? WARMUP_WRITES + 1);
+    if (!route) return false;
+  }
+
+  const { nodes, effects } = route;
+  if (!RUNTIME.batchLock && effects.length !== 1) return false;
+  // Verify the whole route before mutating anything. A pending sibling
+  // stops normal propagation. A marked revision needs the original walk
+  // to capture earlier positions in this batch.
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (
+      node.status !== COMPUTED_STATUS_STABLE ||
+      node.revision?.snapshot !== undefined
+    )
+      return false;
+  }
+  source.observerRefs!.lastRead = -1;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    node.status = COMPUTED_STATUS_STALE;
+    if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+    node.observerRefs!.lastRead = -1;
+  }
+  // With siblings, both schedulers must be paused. Otherwise a synchronous
+  // callback could run before the rest of the effects are marked dirty.
+  for (let i = 0; i < effects.length; i++) notifyEffect(effects[i]);
+  return true;
+}
+
+// Plain subscriptions do not create a revision marker. Direct effects
+// can use the existing queue-free path without consulting the cache.
 function propagateAtomChanges(
   sourceNode: AtomNode,
   revision: Revision | undefined,
 ): void {
+  if (
+    revision &&
+    (RUNTIME.batchLock || sourceNode.observerRefs?.items.length === 1) &&
+    !RUNTIME.orderingBatch &&
+    !revision.atomOrder &&
+    replayTraversal(sourceNode)
+  )
+    return;
   // Avoid queues while propagation has only one path to effects.
   let list = sourceNode.observerRefs;
   while (list) {
@@ -1935,90 +2052,105 @@ function preserveFailedPath(node: ComputedNode<any>): boolean {
   return true;
 }
 
-function shouldRecompute(node: ComputedNode<any>): boolean {
-  if (
-    node.status !== COMPUTED_STATUS_STABLE ||
-    node.valueState === COMPUTED_VALUE_ERROR
-  ) {
-    if (node.status === COMPUTED_STATUS_COMPUTING) {
-      throw new Error('Detected cycle in computations');
-    }
-    if (node.status === COMPUTED_STATUS_STABLE && preserveFailedPath(node)) {
-      throw node.value;
-    }
-    // A pending update can lose its last observer before another input
-    // is destroyed. Check whether the cached value may still be compared.
-    if (
-      node.checkedAt < lastDestruction &&
-      node.valueState === COMPUTED_VALUE_SET &&
-      !node.observerRefs?.live
-    ) {
-      needsRefresh(node);
-    }
-    return true;
-  }
-  return (
-    node.checkedAt !== RUNTIME.epoch &&
-    !node.observerRefs?.live &&
-    refreshDetached(node)
-  );
-}
-
+// Keep the computation in the getter. A separate evaluator would take
+// an extra stack frame at each level of a deep chain.
 function getComputedValue<T>(this: ComputedNode<T>): T {
   const node = this;
-  const prevObserver = RUNTIME.activeObserver;
-  if (shouldRecompute(node)) {
-    RUNTIME.activeObserver = node;
+  const reader = RUNTIME.activeObserver;
+  if (node.status === COMPUTED_STATUS_STABLE) {
+    if (node.valueState === COMPUTED_VALUE_ERROR)
+      return retryFailed(node, reader);
+    if (node.checkedAt !== RUNTIME.epoch && !node.observerRefs?.live)
+      refreshDetached(node);
+  } else if (node.status === COMPUTED_STATUS_COMPUTING) {
+    throw new Error('Detected cycle in computations');
+  } else if (
+    node.checkedAt < lastDestruction &&
+    node.valueState === COMPUTED_VALUE_SET &&
+    !node.observerRefs?.live
+  ) {
+    // An input may have been destroyed after the last reader left and
+    // before a queued update. Check whether equality is still meaningful.
+    needsRefresh(node);
+  }
 
-    const retry =
-      node.valueState === COMPUTED_VALUE_ERROR &&
-      node.status === COMPUTED_STATUS_STABLE &&
-      (node.checkedAt === RUNTIME.epoch ||
-        !!node.observerRefs?.live ||
-        !needsRefresh(node));
+  if (node.status === COMPUTED_STATUS_STALE) {
+    RUNTIME.activeObserver = node;
     node.status = COMPUTED_STATUS_COMPUTING;
-    const previousRevision = retry ? node.revision : undefined;
     node.revision = undefined;
-    // Rebuild the read prefix. Stable graphs never need pruning.
     node.reads = 0;
     node.inputMask = 0;
-
     try {
-      const newValue: T = node.computation();
-      // Successful retries can replace a revision without an intervening
-      // write. A nonzero marker lets lazy parents finish validation even
-      // when the first retry precedes the first write (epoch zero).
-      if (retry && previousRevision) {
-        previousRevision.changedAt = RUNTIME.epoch || -1;
-      }
-
-      node.status = COMPUTED_STATUS_STABLE;
-
-      const equal = node.equal ?? defaultEquals;
-      if (
-        node.valueState !== COMPUTED_VALUE_SET ||
-        !equal(node.value, newValue)
-      ) {
-        node.value = newValue;
-        node.valueState = COMPUTED_VALUE_SET;
-        node.version = nextSafeInteger(node.version);
-      }
-    } catch (err) {
-      node.status = COMPUTED_STATUS_STABLE;
-      // Errors can be retried even without a write to a tracked input.
-      node.inputMask = -1;
-      // Keep handled fallbacks cached even when each retry throws a new error.
-      if (retry) node.revision = previousRevision;
-      node.value = err;
-      node.valueState = COMPUTED_VALUE_ERROR;
-      node.version = nextSafeInteger(node.version);
-    } finally {
-      RUNTIME.activeObserver = prevObserver;
-      node.checkedAt = RUNTIME.epoch;
-      if (node.reads < node.dependencies.length) pruneDependencies(node);
+      commitComputedValue(node, node.computation());
+    } catch (error) {
+      failComputedValue(node, error);
+    }
+    RUNTIME.activeObserver = reader;
+    node.checkedAt = RUNTIME.epoch;
+    if (node.reads < node.dependencies.length) pruneDependencies(node);
+    if (node.valueState === COMPUTED_VALUE_ERROR)
+      return finishComputedRead(node, reader);
+  }
+  if (!reader) return node.value;
+  if (reader.type === NODE_TYPE_COMPUTED) {
+    const pos = reader.reads;
+    const ref = reader.dependencies[pos];
+    if (ref?.source === node) {
+      readInput(node, reader, ref, pos);
+      return node.value;
     }
   }
-  return finishComputedRead(node, prevObserver);
+  return finishComputedRead(node, reader);
+}
+
+function commitComputedValue<T>(node: ComputedNode<T>, value: T): void {
+  node.status = COMPUTED_STATUS_STABLE;
+  const equal = node.equal ?? defaultEquals;
+  if (node.valueState !== COMPUTED_VALUE_SET || !equal(node.value, value)) {
+    node.value = value;
+    node.valueState = COMPUTED_VALUE_SET;
+    node.version = nextSafeInteger(node.version);
+  }
+}
+
+function failComputedValue(node: ComputedNode<any>, error: unknown): void {
+  node.status = COMPUTED_STATUS_STABLE;
+  node.inputMask = -1;
+  node.value = error;
+  node.valueState = COMPUTED_VALUE_ERROR;
+  node.version = nextSafeInteger(node.version);
+}
+
+// Retrying can replace a revision without a write. When the retry also
+// fails, preserve the previous marker for readers with a cached fallback.
+function retryFailed<T>(
+  node: ComputedNode<T>,
+  reader: ObserverNode | undefined,
+): T {
+  if (preserveFailedPath(node)) throw node.value;
+  const retry =
+    node.checkedAt === RUNTIME.epoch ||
+    !!node.observerRefs?.live ||
+    !needsRefresh(node);
+  const previous = retry ? node.revision : undefined;
+  RUNTIME.activeObserver = node;
+  node.status = COMPUTED_STATUS_COMPUTING;
+  node.revision = undefined;
+  node.reads = 0;
+  node.inputMask = 0;
+  try {
+    const value = node.computation();
+    if (previous) previous.changedAt = RUNTIME.epoch || -1;
+    commitComputedValue(node, value);
+  } catch (error) {
+    if (retry) node.revision = previous;
+    failComputedValue(node, error);
+  } finally {
+    RUNTIME.activeObserver = reader;
+    node.checkedAt = RUNTIME.epoch;
+    if (node.reads < node.dependencies.length) pruneDependencies(node);
+  }
+  return finishComputedRead(node, reader);
 }
 
 function finishComputedRead<T>(
@@ -2032,7 +2164,10 @@ function finishComputedRead<T>(
       const next = inputs[pos];
       if (next?.source === node) {
         readInput(node, observer, next, pos);
-      } else if (!pos || inputs[pos - 1].source !== node) {
+      } else if (
+        (!pos || inputs[pos - 1].source !== node) &&
+        (pos < 2 || inputs[pos - 2].source !== node)
+      ) {
         registerInput(node, observer, next, pos);
       }
     } else {

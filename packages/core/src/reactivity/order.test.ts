@@ -786,3 +786,114 @@ describe.each([true, false])('single-write order (sync = %s)', (sync) => {
     other.destroy();
   });
 });
+
+describe.each([true, false])('repeated batch updates (sync = %s)', (sync) => {
+  it('respects new read order, pending branches and replacement subscriptions', () => {
+    const root = atom(0);
+    const offset = atom(0);
+    const shared = compute(root);
+    const left = compute(() => shared() + offset());
+    const right = compute(() => shared() * 2);
+    const sum = compute(() => left() + right());
+    const log: string[] = [];
+    const first = effect(left, (v) => log.push('left' + v), { sync });
+    const second = effect(right, (v) => log.push('right' + v), { sync });
+    const total = effect(sum, (v) => log.push('sum' + v), { sync });
+    runEffects();
+
+    function repeatWrites() {
+      for (let i = 1; i <= 40; i++) {
+        batch(() => root.set(i));
+        runEffects();
+      }
+      log.length = 0;
+    }
+
+    repeatWrites();
+    batch(() => {
+      root.set(41);
+      // The reversed reads affect the next write, not this delivery.
+      expect(right()).toBe(82);
+      expect(left()).toBe(41);
+      expect(log).toEqual([]);
+    });
+    runEffects();
+    expect(log).toEqual(['left41', 'right82', 'sum123']);
+    log.length = 0;
+    batch(() => root.set(42));
+    runEffects();
+    expect(log).toEqual(['right84', 'left42', 'sum126']);
+
+    repeatWrites();
+    batch(() => {
+      offset.set(1);
+      root.set(41);
+    });
+    runEffects();
+    expect(log).toEqual(['left42', 'sum124', 'right82']);
+
+    repeatWrites();
+    first.destroy();
+    const replacement = effect(left, (v) => log.push('new' + v), { sync });
+    runEffects();
+    batch(() => root.set(41));
+    runEffects();
+    expect(log).toEqual(['new41', 'new42', 'right82', 'sum124']);
+    replacement.destroy();
+    second.destroy();
+    total.destroy();
+  });
+
+  it('keeps stable inputs around alternating reads of a changing branch', () => {
+    const before = atom(1);
+    const after = atom(10);
+    const index = atom(0);
+    const inputs = [atom(0), atom(1)];
+    const branches = [compute(inputs[0]), compute(inputs[1])];
+    let runs = 0;
+    const selected = compute(() => {
+      runs++;
+      return before() + branches[index()]() + branches[index()]() + after();
+    });
+    const log: number[] = [];
+    const sub = effect(selected, (v) => log.push(v), { sync });
+    runEffects();
+    for (let i = 1; i <= 40; i++) {
+      index.set(i % 2);
+      runEffects();
+      // Prepare the next value while its branch is detached.
+      inputs[(i - 1) % 2].set(i + 1);
+      runEffects();
+    }
+    expect(runs).toBe(41);
+    expect(log).toEqual(Array.from({ length: 41 }, (_, i) => 11 + 2 * i));
+    before.set(2);
+    runEffects();
+    after.set(20);
+    runEffects();
+    inputs[0].set(42);
+    runEffects();
+    expect(log.slice(41)).toEqual([92, 102, 106]);
+    sub.destroy();
+  });
+});
+
+it('allows a hot effect to unsubscribe and write again during delivery', () => {
+  const root = atom(0);
+  const shared = compute(root);
+  const left = compute(() => shared() + 1);
+  const right = compute(() => shared() * 2);
+  const sum = compute(() => left() + right());
+  const log: number[] = [];
+  const sub = syncEffect(sum, (value) => {
+    log.push(value);
+    if (value === 124) {
+      sub.destroy();
+      root.set(42);
+    }
+  });
+  for (let i = 1; i <= 41; i++) root.set(i);
+  expect(log).toEqual(Array.from({ length: 42 }, (_, i) => 3 * i + 1));
+  expect(sum()).toBe(127);
+  expect(getAtomNode(root).observerRefs?.live).toBe(0);
+});

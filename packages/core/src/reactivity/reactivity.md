@@ -52,6 +52,19 @@ During propagation, a computed revision without an order snapshot needs
 only a stale flag and a change epoch. Marked revisions still go through
 the full ordering logic. Both paths finish invalidation before delivery.
 
+When the graph and its read order stay stable, repeated writes to an atom
+can reuse the breadth-first order of its consumers. Outside `batch` this
+requires a single effect. The runtime checks the entire list before
+changing any node. A pending update
+or a saved position requires the regular traversal. Attaching a reader,
+removing it or reversing read order discards the cache immediately.
+The cache uses weak atom keys and stores at most 32,768 consumer references
+across all lists.
+
+The common read path updates an existing input in place. Alternating reads
+of two inputs reuse their first positions in the current computation.
+The first evaluation, retries and detached validation retain the full checks.
+
 A subscription binds `destroy` to the effect node. The function works when
 extracted from the handle. Destroying the effect clears its source and
 callbacks even when the caller keeps the function.
