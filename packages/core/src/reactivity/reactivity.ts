@@ -1732,13 +1732,9 @@ function replayTraversal(source: AtomNode): boolean {
   // Only immutable, fully eligible sibling snapshots can be reused.
   // A pending or withdrawn subscriber needs normal filtering.
   const siblings = !RUNTIME.batchLock && effects.length !== 1;
-  if (siblings) {
-    if (nodes.length !== 1 || effects.length < 2) return false;
-    for (let i = 0; i < effects.length; i++)
-      if (effects[i].dirty || effects[i].isDestroyed) return false;
-  }
-  // Verify the whole route before mutating anything. A pending sibling
-  // stops normal propagation. A marked revision needs the original walk
+  if (siblings && (nodes.length !== 1 || effects.length < 2)) return false;
+  // Validate computations before marking any effects.
+  // A marked revision needs the original walk
   // to capture earlier positions in this batch.
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
@@ -1748,6 +1744,18 @@ function replayTraversal(source: AtomNode): boolean {
     )
       return false;
   }
+  if (siblings) {
+    // Only the marked prefix belongs to this write. A pending sibling
+    // requires normal propagation, with its own place in the queue intact.
+    for (let i = 0; i < effects.length; i++) {
+      const effect = effects[i];
+      if (effect.dirty || effect.isDestroyed) {
+        while (i > 0) effects[--i].dirty = false;
+        return false;
+      }
+      effect.dirty = true;
+    }
+  }
   source.observerRefs!.lastRead = -1;
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
@@ -1756,7 +1764,6 @@ function replayTraversal(source: AtomNode): boolean {
     node.observerRefs!.lastRead = -1;
   }
   if (siblings) {
-    for (let i = 0; i < effects.length; i++) effects[i].dirty = true;
     deliverMarked(effects);
     return true;
   }
@@ -2317,6 +2324,13 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         // switch branches again before another reader reuses its cache.
         if (!node.observerRefs?.live) refreshDetached(node);
         else if (!reader) node.status = COMPUTED_STATUS_LIVE;
+      } else if (
+        !reader &&
+        (node.observerRefs?.flags ?? 0) >= 2 * EFFECT_STEP
+      ) {
+        // A second untracked read in this epoch can precede many more.
+        // Releasing the last reader demotes the cache back to stable.
+        node.status = COMPUTED_STATUS_LIVE;
       }
     } else if (node.status === COMPUTED_STATUS_COMPUTING) {
       throw new Error('Detected cycle in computations');
@@ -2461,6 +2475,17 @@ function keepDetachedOrder(node: ComputedNode<any>, ref: ObserverRef): boolean {
   );
 }
 
+function replacePreviousOrder(
+  node: ComputedNode<any>,
+  removed: PreviousOrder | undefined,
+): void {
+  const previous = node.previousOrder;
+  if (previous && (previous instanceof Map || !previous.revision.changedAt)) {
+    archivePrevious(node, previous);
+  }
+  node.previousOrder = removed;
+}
+
 // 2.0 allows one last invalidation from the previous branch. Retain at
 // most the preceding set of plain atoms while observed. Older branches
 // and computed inputs (which could introduce a cycle) must be released.
@@ -2469,7 +2494,22 @@ function pruneDependencies(node: ComputedNode<any>): void {
   // With one unread input its own flag tells us whether the branch changed.
   let switched = false;
   if (node.reads + 1 === inputs.length) {
-    switched = !inputs[node.reads].retired;
+    // A single retained atom already occupies the final slot. Its mask
+    // is still required even when it retired on an earlier evaluation.
+    const last = inputs[node.reads];
+    if (
+      last.index >= 0 &&
+      'state' in last.source &&
+      last.revision === last.source.revision
+    ) {
+      node.inputMask |= last.source.inputMask;
+      if (!last.retired) {
+        last.retired = true;
+        replacePreviousOrder(node, undefined);
+      }
+      return;
+    }
+    switched = !last.retired;
   } else if (node.observerRefs?.live) {
     for (let i = node.reads; i < inputs.length; i++) {
       if (!inputs[i].retired) {
@@ -2530,13 +2570,7 @@ function pruneDependencies(node: ComputedNode<any>): void {
       node.bySource?.delete(ref.source);
     }
   }
-  if (removed || switched) {
-    const previous = node.previousOrder;
-    if (previous && (previous instanceof Map || !previous.revision.changedAt)) {
-      archivePrevious(node, previous);
-    }
-    node.previousOrder = removed;
-  }
+  if (removed || switched) replacePreviousOrder(node, removed);
   if (write + 1 === inputs.length) inputs.pop();
   else if (write < inputs.length) inputs.length = write;
   if (write <= 4) node.bySource = undefined;

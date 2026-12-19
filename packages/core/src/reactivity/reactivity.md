@@ -44,7 +44,9 @@ does not register a permanent observer.
 
 An observed computation receives invalidations through its live links.
 When a later write leaves a successful result valid, the next untracked
-read marks that cache as live. Further reads skip epoch and observer checks.
+read marks that cache as live. With at least two effects attached to the
+computation, an untracked read of the cached result can do this in the
+same epoch as the computation. Further reads skip epoch and observer checks.
 A tracked read still records its dependency. An input change invalidates
 the result, and losing the last reader restores validation on demand.
 Failed computations remain eligible for retry, even in the same epoch.
@@ -60,15 +62,17 @@ only a stale flag and a change epoch. Marked revisions still go through
 the full ordering logic. Both paths finish invalidation before delivery.
 
 When the graph and its read order stay stable, repeated writes to an atom
-can reuse the breadth-first order of its consumers. The runtime checks the
-whole route before changing any node. A pending computation or a saved
+can reuse the breadth-first order of its consumers. The runtime checks
+the computations on the route first. A pending computation or a saved
 revision position requires the regular traversal.
 
 Outside `batch`, the atom must have a single direct reader. The route can
 end in one effect, or it can consist of one computation shared by several
-effects. In the latter case, every effect must still be active and none
-can be pending. The runtime marks the entire group before delivering the
-first notification from the cached list.
+effects. For a shared computation the runtime checks and marks its effects
+in one pass. If an effect is already pending or has been destroyed, the
+runtime undoes only the marks made in this pass and resumes normal
+propagation. Pending effects keep their queue positions. On success the
+whole group is marked before the first callback.
 
 The cache uses weak atom keys and holds at most 32,768 consumer references.
 For the first 1,024 slots, a weak set tracks every observer list in
@@ -245,8 +249,14 @@ edge and contributes to the dependency mask on every pass. Consecutive
 reads of the same input need no further lookup.
 Only a new revision changes the reader's position in the source list.
 For a selector and two alternatives only the third slot remains to check
-after the first two. If only one input is unread, its flag tells whether
-the computation just left that branch or had already left it earlier.
+after the first two.
+
+If the only unread input is a plain atom that remains connected at the
+same revision, it keeps the last slot and contributes to the dependency
+mask on every evaluation. The runtime records the branch switch the first
+time the computation skips this input. A write to the previous atom can
+still invalidate the computation once. A changed revision, a detached
+link or a computed input requires the usual cleanup.
 
 Teardown detaches the source's observer list and sets every former slot
 index to `-1` before the first callback. If a callback resubscribes and
