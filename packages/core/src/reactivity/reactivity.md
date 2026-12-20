@@ -57,9 +57,8 @@ The first ten descents use bounded recursion. The iterative walk handles
 longer paths. After destruction the walk inspects every relevant input
 because another branch can invalidate the cached value used for equality.
 
-During propagation, a computed revision without an order snapshot needs
-only a stale flag and a change epoch. Marked revisions still go through
-the full ordering logic. Both paths finish invalidation before delivery.
+Propagation marks each affected computation stale and records the change
+epoch on its revision. Invalidation finishes before callbacks run.
 
 A computation can read an atom both directly and through another
 computation. If these two readers each have a single consumer, the
@@ -81,8 +80,8 @@ has a single reader, so its position cannot change until another reader
 attaches and invalidates the route.
 
 Two paths can reach the same effect. For routes with branches the runtime
-checks all computations first. A pending computation or a saved revision
-position requires the regular traversal.
+checks all computations first. If a computation is already stale or is
+being evaluated, the runtime uses the regular traversal.
 
 Outside `batch`, the atom must have a single direct reader. The route can
 end in one effect, or it can consist of one computation shared by several
@@ -128,90 +127,25 @@ invalidation from a plain atom in the previous branch. These links are
 discarded on a subsequent branch switch or after the last unsubscribe.
 Use pure computations and avoid relying on redundant notifications.
 
-When a reader observes a new input revision, it gets a fresh position in
+When a computation reads a new input revision, it gets a fresh position in
 notification order. Adjacent slots may still have old positions if a deferred
 effect skipped a write. A later attachment can trigger a sort, so those
 positions must reflect the actual read order.
 The first out-of-order read invalidates cached routes through the list.
 Later reads still update their positions while the list awaits sorting.
 
-On a branch switch, the reader remembers the most recent group of removed
-inputs by revision and read position. A subscription can also see a switch
-before the reader has a reverse link. This includes a new subscription when
-both the reader and the previous plain atom are disconnected. An unobserved computation
-without a saved path cannot date a change until its next read, so the
-runtime skips that path.
+Delivery follows the current observer lists in breadth-first order.
+Within each scheduler, the first write that queues an effect determines
+its place until delivery. Later writes can change the value the callback
+will read. A callback can cancel a later subscription or write again while
+another effect is pending.
 
-Older plain atoms can still affect delivery after several switches or a
-new subscription. A weak index stores a number for each such pair of reader
-and unchanged atom revision. When the last reader leaves, the runtime
-removes the links and drops the recent group. Only the weak positions can
-survive disconnection. Neither key keeps the other alive. The index can
-grow while both keys remain live. Resetting the computation clears its index.
-
-A batch records writes to these revisions in chronological order, starting
-with the first such write. For each scheduled reader the first matching
-revision suffices. The runtime discards the list before resuming delivery,
-including when the action throws. Returning to an unchanged input restores
-its position. A new revision gets a fresh position.
-
-When a switch marks an intermediate computation, the last reader to leave
-saves its input revisions and numeric read positions. That reader can be a
-temporary subscription which remains active after the switch.
-The snapshot belongs to the revision that the reader observed.
-No saved path references a producer, its value, or its callbacks. Unmarked
-computations skip this step. The snapshot follows current
-inputs only. Copying earlier snapshots every time a reader is replaced
-would retain a growing chain of discarded positions. When a write already
-consumed a former position, the snapshot keeps just the first change time
-and its read order. This prevents the next batch from reusing that position.
-
-Outside a batch, a write to a marked atom can reach an effect through a
-longer path than on its first read. If several effects are ready, the runtime
-compares their current paths and the former direct reads of that atom only.
-It shares the traversal across siblings and clears the temporary positions
-before scheduling. Other detached paths do not establish a priority for
-this write. This comparison does not move effects already in the deferred
-queue. When callbacks depend on each other, coordinate them explicitly or
-combine their inputs into a single effect.
-
-Within a `batch`, a write to a former input can give an effect an earlier
-position only if a live input schedules it. The runtime compares the first
-write, then the distance from that write, then read order at the first fork.
-The runtime ranks inputs before readers on an explicit stack. Effects reached
-by one write share temporary positions on live computations. The runtime
-clears these positions before any callback or subsequent write, even in the
-same batch. A former atom written first can settle the order immediately.
-The runtime follows a short, linear snapshot using only its read positions.
-For siblings that share a former chain, the runtime reuses the last path
-found during this write. Each reader adds its own final position.
-At a fork or after 128 edges it uses a map to visit each remaining revision
-once and to stop at cycles. The threshold limits work on the shortcut and
-does not limit the length of a supported path.
-
-A change before the batch
-expires the saved position, even if a detached computation is first read
-after an unrelated write inside the batch. To check for expiration, the
-runtime can scan one fork with short linear branches without allocating
-a set. All branches share a budget of 128 steps. At a nested fork or
-when the budget runs out, a `Set` tracks visited edges.
-
-An earlier change to a shared computation cannot consume a position that
-a reader acquired later. When a cached branch returns, the first change
-recorded for its previous inputs still determines its place in the batch.
-A stable intermediate computation can hide a former branch farther upstream.
-The search follows these inputs without evaluating them. Even a single
-write can reach two effects by routes of different lengths, so the ordered
-queue compares paths within the same write as well.
-
-A subscription created before the first write keeps its initial delivery
-ahead of that write, even if a preceding lazy read enabled batch ordering.
-
-Ordinary batches with no marked writes use the usual queues. For two pending
-effects one comparison suffices. The runtime removes both before resuming
-the schedulers. A write exclusively to a removed path does not schedule a
-reader. Older branches and repeated changes to a shared graph can still
-differ from 2.0.0, which kept obsolete links until the next write.
+Disconnecting a computed input removes its influence on future scheduling.
+For example, suppose X switches from a computation over A to B, while Y
+still reads A. If a batch writes A and then B, Y is queued first and can
+cancel X before X runs. A plain atom that is still connected for one last
+invalidation can queue its reader earlier. Once the link is gone, no
+saved path can move the reader ahead of another pending effect.
 
 A computation keeps distinct inputs in read order at the front of its list.
 If the order changes, it swaps the matching edge with the next unread one.
@@ -226,11 +160,6 @@ indexing that temporary growth. The limit on list length bounds linear
 searches even when each new input is inserted near the front. The runtime
 releases the map when at most four edges remain. Reentrant writes use
 their own worklists.
-
-A detached chain can reuse a saved ordering snapshot for a single input
-when its revision and read order still match and the node has no earlier
-positions to include. The snapshot contains only the revision and position.
-It keeps no link to the previous source.
 
 A change follows a chain of single observers directly. It can also pass
 through two computed branches if their only reader is the same computation.
@@ -258,12 +187,10 @@ Outside a batch, pending effects form a separate snapshot for delivery.
 An earlier callback can unsubscribe a sibling, compact the live list or
 start a nested write without disturbing the remaining delivery order.
 
-Inside a `batch`, direct effects of the written atom go straight to the
-batch queue or a paused scheduler in list order. If these are the only
-readers, the runtime needs no temporary queue. Effects on computations
-wait for traversal to finish so that all affected revision positions are
-known. Direct effects compare value versions without allocating input
-markers.
+Inside a `batch`, direct effects enter the paused scheduler in list order.
+A list of direct effects needs no temporary queue. Derived effects are
+collected during traversal. Direct effects compare value versions without
+allocating input markers.
 
 For a group of direct effects, the observer slots are the effect nodes.
 The runtime remembers the last such group scheduled in the current batch.
@@ -342,11 +269,9 @@ that atom have no new readers until another tracked read creates a revision.
 
 A detached reader with one input may skip validation after a long interval
 if no matching bit was written and the path below that input is a plain
-chain. The runtime checks up to 32 computed nodes for a single input and
-no former positions, then caches the result on the input revision. Its
-replacement discards the proof. Advancing a child's validation epoch can
-expire a former position used by batch delivery, so other paths retain
-exact checks. A reset always requires checking the actual revisions.
+chain. The runtime checks up to 32 computed nodes for a single input
+and caches the result on the input revision. A new revision discards
+this proof. Other paths and resets require exact checks.
 Validation walks the graph iteratively without retaining a path after it
 returns. Source teardown requires checking all inputs to avoid applying
 an equality function to a cleared value. A successful read after an error
@@ -368,13 +293,13 @@ occupies the only remaining slot. Removing it leaves an empty list so a
 later subscription can distinguish a detached computation from one that
 was never observed.
 
-When that reader leaves a computation with a single fully read input and
-no order history to save, the runtime detaches the input directly. The
-computation keeps its forward edge to validate the cache on a later read.
+When that reader leaves a computation with a single fully read input,
+the runtime detaches the input directly. The computation keeps its
+forward edge to validate the cache on a later read.
 The runtime clears the live cache flag. It continues upstream only when
 the input is itself a computation that just lost its last reader.
-Branch history and unused inputs still require the full traversal. All
-reverse links for this subscription are gone before `onDestroy` runs.
+Unused inputs require the full traversal. All reverse links for this
+subscription are gone before `onDestroy` runs.
 
 ## Errors during delivery and teardown
 

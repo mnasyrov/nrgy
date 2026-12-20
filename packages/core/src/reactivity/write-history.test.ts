@@ -78,7 +78,7 @@ describe('detached reads beyond the recent write history', () => {
   it.each([
     false,
     true,
-  ])('preserves a former input position after a long gap (early read = %s)', (earlyRead) => {
+  ])('follows active writes after a long gap (early read = %s)', (earlyRead) => {
     const former = atom(1);
     const current = atom(1);
     const selectFormer = atom(true);
@@ -96,7 +96,7 @@ describe('detached reads beyond the recent write history', () => {
     selected();
     former.set(2);
     if (earlyRead) parent();
-    // Refreshing parent must still expire the previous position in branch.
+    // The parent may validate its old input before or after the gap.
     writePastHistory(noise);
     parent();
 
@@ -113,7 +113,12 @@ describe('detached reads beyond the recent write history', () => {
         current.set(3);
         alternate.set(3);
       });
-      expect(log).toEqual(['selected3', 'sibling3']);
+      expect(log).toEqual(['sibling3', 'selected3']);
+      batch(() => {
+        alternate.set(4);
+        current.set(4);
+      });
+      expect(log).toEqual(['sibling3', 'selected3', 'selected4', 'sibling4']);
     } finally {
       for (const sub of subscriptions) sub.destroy();
     }

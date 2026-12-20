@@ -5,11 +5,15 @@ import { atom, compute, effect, getAtomNode, syncEffect } from './reactivity';
 
 describe.each([true, false])('batch order (sync = %s)', (sync) => {
   it.each([
-    'cancel',
-    'nested',
-    'subscribe',
-    'intermediate',
-  ])('places a returning reader before a deeper sibling with %s', (action) => {
+    { action: 'cancel', events: ['y2'], next: [] },
+    { action: 'nested', events: ['y2', 'x3'], next: ['x4'] },
+    { action: 'subscribe', events: ['y2', 'x2', 'new2'], next: ['x4', 'new4'] },
+    { action: 'intermediate', events: ['y2'], next: [] },
+  ])('keeps queue order after switching ($action)', ({
+    action,
+    events,
+    next,
+  }) => {
     const a = atom(1);
     const b = atom(1);
     const gate = atom(true);
@@ -37,6 +41,7 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
     runEffects();
     gate.set(false);
     runEffects();
+    expect(log).toEqual(['x1', 'y1']);
     log.length = 0;
     batch(() => {
       a.set(2);
@@ -45,9 +50,13 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
     });
     if (!sync) expect(log).toEqual([]);
     runEffects();
-    expect(log).toEqual(
-      cancel ? ['x2', 'y2'] : ['x2', 'y2', action === 'nested' ? 'x3' : 'new2'],
-    );
+    // The write to a only reaches y. While x waits, y can cancel it,
+    // replace the value it will see, or add a new reader behind it.
+    expect(log).toEqual(events);
+    log.length = 0;
+    b.set(4);
+    runEffects();
+    expect(log).toEqual(next);
     for (const sub of subscriptions) sub.destroy();
     for (const input of [a, b, gate, shared, x, y])
       expect(getAtomNode<unknown>(input).observerRefs?.live ?? 0).toBe(0);
@@ -90,7 +99,37 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
     expect(getAtomNode(b).observerRefs?.live).toBe(0);
   });
 
-  it('expires a detached branch on the first write to any previous input', () => {
+  it('keeps a reader queued by the last invalidation of the preceding plain atom', () => {
+    const a = atom(1);
+    const b = atom(1);
+    const gate = atom(true);
+    const selected = compute(() => (gate() ? a() : b()));
+    const log: string[] = [];
+    const first = effect(selected, (v) => log.push('x' + v), { sync });
+    const direct = effect(b, (v) => log.push('b' + v), { sync });
+    runEffects();
+    gate.set(false);
+    runEffects();
+    log.length = 0;
+    batch(() => {
+      a.set(2);
+      b.set(2);
+    });
+    runEffects();
+    expect(log).toEqual(['x2', 'b2']);
+    expect(getAtomNode(a).observerRefs?.live).toBe(0);
+    log.length = 0;
+    batch(() => {
+      a.set(3);
+      b.set(3);
+    });
+    runEffects();
+    expect(log).toEqual(['b3', 'x3']);
+    first.destroy();
+    direct.destroy();
+  });
+
+  it('ignores further writes to a detached multi-input branch', () => {
     const a = atom(1);
     const b = atom(1);
     const c = atom(0);
@@ -119,7 +158,7 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
   it.each([
     true,
     false,
-  ])('uses the time of the detached write (inside batch = %s)', (inside) => {
+  ])('ignores writes to a detached computation (inside batch = %s)', (inside) => {
     const a = atom(1);
     const b = atom(1);
     const unrelated = atom(0);
@@ -153,13 +192,14 @@ describe.each([true, false])('batch order (sync = %s)', (sync) => {
       b.set(2);
     });
     runEffects();
-    expect(log).toEqual(inside ? ['x2', 'b2'] : ['b2']);
+    expect(log).toEqual(['b2']);
+    expect(getAtomNode(selected).observerRefs?.live).toBe(0);
     second.destroy();
   });
 });
 
 describe('batch order across a repeated switch', () => {
-  it('ignores a shared change that predates the former reader', () => {
+  it('follows the active paths after repeated switches of shared inputs', () => {
     const gate = atom(0);
     const root = atom(0);
     const x = compute(gate);
@@ -180,7 +220,7 @@ describe('batch order across a repeated switch', () => {
       root.set(4);
       gate.set(4);
     });
-    expect(log).toEqual(['y4', 'z4', 'x4']);
+    expect(log).toEqual(['y4', 'x4', 'z4']);
     for (const sub of handles) sub.destroy();
   });
 
@@ -214,7 +254,7 @@ describe('batch order across a repeated switch', () => {
     for (const sub of handles) sub.destroy();
   });
 
-  it('ranks a former route through a live sibling before its later write', () => {
+  it('keeps a shared reader queued before a later switch reconnects its sibling', () => {
     const root = atom(1);
     const gate = atom(false);
     const toggle = atom(false);
@@ -244,7 +284,7 @@ describe('batch order across a repeated switch', () => {
 
   it.each([
     1, 4, 32,
-  ])('preserves the earlier path through %i unchanged levels', (depth) => {
+  ])('allows cancellation through %i unchanged levels after a switch', (depth) => {
     const oldInput = atom(1);
     const current = atom(1);
     const offset = atom(1);
@@ -267,14 +307,15 @@ describe('batch order across a repeated switch', () => {
       other.set(2);
       offset.set(2);
     });
-    expect(log).toEqual([3, 2]);
+    expect(log).toEqual([2]);
+    expect(total()).toBe(3);
     first.destroy();
     second.destroy();
     for (const input of [oldInput, current, offset, old, bridge, total])
       expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
   });
 
-  it('keeps a former path when a temporary subscriber disconnects last', () => {
+  it('ignores a path after its last temporary subscriber disconnects', () => {
     const a = atom(1);
     const b = atom(1);
     const other = atom(1);
@@ -297,14 +338,18 @@ describe('batch order across a repeated switch', () => {
       other.set(2);
       b.set(2);
     });
-    expect(log).toEqual(['x2', 'm2']);
+    expect(log).toEqual(['m2']);
+    expect(selected()).toBe(2);
     first.destroy();
     second.destroy();
     for (const input of [a, b, other, old, selected])
       expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
   });
 
-  it('ranks two paths from a single write by the shorter former route', () => {
+  it.each([
+    false,
+    true,
+  ])('uses current path lengths for a single write (batched = %s)', (batched) => {
     const input = atom(1);
     const gate = atom(true);
     const old = compute(input);
@@ -319,8 +364,10 @@ describe('batch order across a repeated switch', () => {
     });
     gate.set(false);
     log.length = 0;
-    batch(() => input.set(2));
-    expect(log).toEqual(['x2', 'y2']);
+    if (batched) batch(() => input.set(2));
+    else input.set(2);
+    expect(log).toEqual(['y2']);
+    expect(selected()).toBe(2);
     first.destroy();
     second.destroy();
     expect(getAtomNode(input).observerRefs?.live ?? 0).toBe(0);
@@ -329,7 +376,7 @@ describe('batch order across a repeated switch', () => {
   it.each([
     false,
     true,
-  ])('does not reuse a consumed nested position (batched = %s)', (batched) => {
+  ])('ignores a detached nested input (batched = %s)', (batched) => {
     const gate = atom(1);
     const current = atom(2);
     const branch = atom(4);
@@ -366,7 +413,7 @@ describe('batch order across a repeated switch', () => {
 describe('ordering shared batch paths', () => {
   it.each([
     1, 40, 1200,
-  ])('keeps sibling positions and cancellation at depth %s', (depth) => {
+  ])('lets a direct effect cancel one of three derived readers at depth %s', (depth) => {
     const a = atom(1);
     const b = atom(1);
     const selected = atom(true);
@@ -389,7 +436,7 @@ describe('ordering shared batch paths', () => {
       a.set(2);
       b.set(2);
     });
-    expect(seen).toEqual(['x2', 'z2', 'y2', 'b2']);
+    expect(seen).toEqual(['b2', 'x2', 'z2']);
     seen.length = 0;
     batch(() => {
       a.set(3);
@@ -403,8 +450,10 @@ describe('ordering shared batch paths', () => {
   });
 });
 
-describe('ordering across saved paths', () => {
-  it.each([128, 129])('preserves the first fork at depth %s', (depth) => {
+describe('batch order after detaching computed paths', () => {
+  it.each([
+    128, 129,
+  ])('ignores the read order of a disconnected fork at depth %s', (depth) => {
     const original = atom(1);
     const left = atom(1);
     const right = atom(1);
@@ -416,8 +465,7 @@ describe('ordering across saved paths', () => {
       for (let i = 1; i < depth; i++) current = compute(current);
       return current;
     }
-    // The first edge of A is older. All subsequent edges of B are older,
-    // including the edge to its reader. Only the first fork decides.
+    // Read the first edge of A before B, then subscribe in reverse order.
     const a = path(true);
     const b = path(false);
     const first = compute(() => (gate() ? a() : left()));
@@ -433,20 +481,19 @@ describe('ordering across saved paths', () => {
     batch(() => {
       original.set(2);
       marker.set(2);
-      // The new inputs arrive in reverse order. The earlier write to the
-      // old input ranks both readers by the fork at the start of the path.
       right.set(2);
       left.set(2);
-      for (const value of [first, second]) {
-        const node = getAtomNode(value);
-        if ('dependencies' in node) expect(node.batchPosition).toBeUndefined();
-      }
+      expect(log).toEqual([]);
+      expect(getAtomNode(original).observerRefs?.live).toBe(0);
+      // Reading in reverse order must not move pending deliveries.
+      expect(first()).toBe(2);
+      expect(second()).toBe(2);
     });
-    expect(log).toEqual(['a2', 'b2', 'm2']);
+    expect(log).toEqual(['m2', 'b2', 'a2']);
     for (const sub of subs) sub.destroy();
   });
 
-  it('clears shared positions before the next write in a batch', () => {
+  it('keeps both pending readers in place across repeated writes to a shared input', () => {
     const gate = atom(true);
     const old = atom(1);
     const current = atom(1);
@@ -467,15 +514,12 @@ describe('ordering across saved paths', () => {
       old.set(2);
       marker.set(2);
       current.set(2);
-      // The queue still holds the ranked paths, but the graph no longer
-      // needs any of the visit frames from this propagation.
-      for (const value of [selected, left, right]) {
-        const node = getAtomNode(value);
-        if ('dependencies' in node) expect(node.batchPosition).toBeUndefined();
-      }
+      expect(getAtomNode(former).observerRefs?.live).toBe(0);
+      expect(getAtomNode(selected).observerRefs?.live).toBe(2);
+      expect(log).toEqual([]);
       current.set(3);
     });
-    expect(log).toEqual(['a3', 'b3', 'm2']);
+    expect(log).toEqual(['m2', 'a3', 'b3']);
     for (const sub of subs) sub.destroy();
   });
 });
@@ -484,7 +528,7 @@ describe.each([
   true,
   false,
 ])('order after repeated switches (sync = %s)', (sync) => {
-  it('uses the oldest changed input before a sibling can cancel delivery', () => {
+  it('lets a direct sibling cancel a reader after multiple switches', () => {
     const inputs = Array.from({ length: 5 }, () => atom(1));
     const index = atom(0);
     const selected = compute(() => inputs[index()]());
@@ -503,6 +547,7 @@ describe.each([
       index.set(i);
       runEffects();
     }
+    expect(getAtomNode(inputs[0]).observerRefs?.live).toBe(0);
     log.length = 0;
     batch(() => {
       inputs[0].set(2);
@@ -511,7 +556,7 @@ describe.each([
     });
     if (!sync) expect(log).toEqual([]);
     runEffects();
-    expect(log).toEqual(['x2', 's2']);
+    expect(log).toEqual(['s2']);
     expect(getAtomNode(selected).observerRefs?.live).toBe(0);
     sibling.destroy();
     for (const input of inputs)
@@ -550,12 +595,14 @@ describe.each([
       inputs[count].set(2);
     });
     runEffects();
-    expect(log).toEqual(['new2', 'direct2']);
+    expect(log).toEqual(['direct2']);
+    expect(getAtomNode(chosen).observerRefs?.live).toBe(0);
+    expect(chosen()).toBe(2);
     reader.destroy();
     direct.destroy();
   });
 
-  it('consumes earlier positions when a nested batch throws', () => {
+  it('flushes in active order and resumes cancellation after a nested batch throws', () => {
     const inputs = Array.from({ length: 5 }, () => atom(1));
     const index = atom(0);
     const marker = atom(1);
@@ -588,17 +635,18 @@ describe.each([
       }),
     ).toThrow('stop');
     runEffects();
+    expect(log).toEqual(['m2', 'x2']);
     batch(() => {
       marker.set(3);
       inputs[4].set(3);
     });
     runEffects();
-    expect(log).toEqual(['x2', 'm2', 'm3']);
+    expect(log).toEqual(['m2', 'x2', 'm3']);
     other.destroy();
     reader.destroy();
   });
 
-  it('restores the first read on returning to an unchanged revision', () => {
+  it('places a returning reader after a continuously active sibling', () => {
     const inputs = Array.from({ length: 5 }, () => atom(1));
     const index = atom(0);
     const selected = compute(() => inputs[index()]());
@@ -621,17 +669,18 @@ describe.each([
     log.length = 0;
     inputs[0].set(2);
     runEffects();
-    expect(log).toEqual(['x2', 's2']);
+    expect(log).toEqual(['s2']);
+    expect(selected()).toBe(2);
     reader.destroy();
     other.destroy();
   });
 });
 
-describe('positions during subscription', () => {
+describe('order after subscribing to an already read computation', () => {
   it.each([
     true,
     false,
-  ])('preserves the position of a cold atom (reconnecting = %s)', (reconnect) => {
+  ])('gives no priority to a detached cold input (reconnecting = %s)', (reconnect) => {
     const old = atom(1),
       current = atom(1),
       gate = atom(true);
@@ -651,7 +700,8 @@ describe('positions during subscription', () => {
       old.set(2);
       current.set(2);
     });
-    expect(log).toEqual(['reader2', 'direct2']);
+    expect(log).toEqual(['direct2']);
+    expect(chosen()).toBe(2);
     reader.destroy();
     direct.destroy();
   });
@@ -704,7 +754,7 @@ describe('positions during subscription', () => {
       current.set(4);
       other.set(5);
     });
-    expect(log).toEqual(['reader5', 'deep4']);
+    expect(log).toEqual(['deep4', 'reader5']);
     reader.destroy();
     deep.destroy();
   });
@@ -713,7 +763,7 @@ describe('positions during subscription', () => {
 describe.each([true, false])('single-write order (sync = %s)', (sync) => {
   it.each([
     0, 2,
-  ])('preserves a former path below a fork with %s intermediate readers', (depth) => {
+  ])('visits the shorter active path first with %s intermediate readers', (depth) => {
     const source = atom(1);
     const temp = atom(1);
     const gate = atom(0);
@@ -744,7 +794,8 @@ describe.each([true, false])('single-write order (sync = %s)', (sync) => {
     log.length = 0;
     source.set(2);
     runEffects();
-    expect(log).toEqual(['reader2', 'sibling2']);
+    expect(log).toEqual(['sibling2']);
+    expect(selected()).toBe(2);
     reader.destroy();
     other.destroy();
   });
@@ -752,7 +803,7 @@ describe.each([true, false])('single-write order (sync = %s)', (sync) => {
   it.each([
     true,
     false,
-  ])('compares first read positions after several switches (reader first = %s)', (readerFirst) => {
+  ])('prioritizes the shorter active path after switching (reader first = %s)', (readerFirst) => {
     const source = atom(1);
     const inputs = [source, atom(1), atom(1), compute(compute(source))];
     const index = atom(0);
@@ -781,7 +832,8 @@ describe.each([true, false])('single-write order (sync = %s)', (sync) => {
     log.length = 0;
     source.set(2);
     runEffects();
-    expect(log).toEqual(readerFirst ? ['reader2', 'sibling2'] : ['sibling2']);
+    expect(log).toEqual(['sibling2']);
+    expect(selected()).toBe(2);
     reader.destroy();
     other.destroy();
   });

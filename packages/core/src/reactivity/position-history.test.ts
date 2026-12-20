@@ -32,7 +32,11 @@ describe('input indexing on rotating branches', () => {
       sub.destroy();
     }
     expect(node.dependencies).toHaveLength(8);
-    expect(node.previousOrder).toBeUndefined();
+    const retained = [selector, ...groups[selector()]];
+    node.dependencies.forEach((ref, i) => {
+      expect(ref.source).toBe(getAtomNode(retained[i]));
+      expect(ref.index).toBe(-1);
+    });
     for (const source of [selector, ...groups.flat()])
       expect(getAtomNode(source).observerRefs?.live ?? 0).toBe(0);
   });
@@ -68,7 +72,7 @@ describe('input indexing on rotating branches', () => {
 describe.each([true, false])('rotating input order (sync = %s)', (sync) => {
   it.each([
     2, 7, 17,
-  ])('restores the rank of a returning group of %i', (width) => {
+  ])('lets an active sibling cancel the reader of a returning group of %i', (width) => {
     const index = atom(0);
     const groups = Array.from({ length: 8 }, () =>
       Array.from({ length: width }, () => atom(0)),
@@ -92,7 +96,7 @@ describe.each([true, false])('rotating input order (sync = %s)', (sync) => {
     );
     try {
       runEffects();
-      // Return first from the recent group, then from older positions.
+      // Leave the group long enough to disconnect its previous inputs.
       for (const i of [1, 2, 0, 1, 2, 3, 4, 5, 6, 7, 0]) {
         index.set(i);
         runEffects();
@@ -103,7 +107,8 @@ describe.each([true, false])('rotating input order (sync = %s)', (sync) => {
         expect(log).toEqual([]);
       });
       runEffects();
-      expect(log).toEqual(['x1', 'y1']);
+      expect(log).toEqual(['y1']);
+      expect(getAtomNode(selected).observerRefs?.live ?? 0).toBe(0);
     } finally {
       reader.destroy();
       other.destroy();
@@ -114,7 +119,7 @@ describe.each([true, false])('rotating input order (sync = %s)', (sync) => {
       runEffects();
       first.set(2);
       runEffects();
-      expect(log).toEqual(['x1', 'y1', 'new1', 'new2']);
+      expect(log).toEqual(['y1', 'new1', 'new2']);
     } finally {
       next.destroy();
     }

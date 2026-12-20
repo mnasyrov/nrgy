@@ -131,7 +131,7 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
     expectObservers(source);
   });
 
-  it('saves the former input order when the last temporary reader leaves', () => {
+  it('releases a former input before a direct effect cancels its reader', () => {
     const gate = atom(true);
     const previous = atom(0);
     const current = atom(0);
@@ -160,7 +160,8 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
       current.set(1);
     });
     runEffects();
-    expect(log).toEqual(['value1', 'direct1']);
+    expect(log).toEqual(['direct1']);
+    expect(selected()).toBe(1);
     direct.destroy();
     for (const input of [gate, previous, current, former, selected])
       expectObservers(input);
@@ -193,7 +194,7 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
     for (const input of [source, head, ...readers]) expectObservers(input);
   });
 
-  it('shares a former chain without sharing the last read position', () => {
+  it('uses current read order after releasing a shared chain', () => {
     const gate = atom(true);
     const root = atom(0);
     const other = atom(0);
@@ -219,11 +220,10 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
       y();
     });
     runEffects();
-    expect(log).toEqual(['x2', 'y2']);
-    // The former position was consumed by the first batch.
+    expect(log).toEqual(['y2', 'x2']);
     batch(() => other.set(3));
     runEffects();
-    expect(log).toEqual(['x2', 'y2', 'y3', 'x3']);
+    expect(log).toEqual(['y2', 'x2', 'y3', 'x3']);
     first.destroy();
     second.destroy();
     for (const input of [gate, root, other, former, x, y])
@@ -233,7 +233,7 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
   it.each([
     false,
     true,
-  ])('checks every former input before cancellation (expired = %s)', (expired) => {
+  ])('ignores writes to a detached fork before cancellation (write B = %s)', (writeB) => {
     const gate = atom(true);
     const a = atom(1);
     const b = atom(1);
@@ -257,13 +257,14 @@ describe.each([true, false])('observer retention (sync = %s)', (sync) => {
     runEffects();
     expectObservers(former);
     log.length = 0;
-    if (expired) b.set(2);
+    if (writeB) b.set(2);
     batch(() => {
       a.set(2);
       other.set(3);
     });
     runEffects();
-    expect(log).toEqual(expired ? ['direct3'] : ['current3', 'direct3']);
+    expect(log).toEqual(['direct3']);
+    expect(current()).toBe(3);
     direct.destroy();
     for (const input of [gate, a, b, left, right, former, current, other])
       expectObservers(input);
@@ -1036,14 +1037,19 @@ describe('computed lifetimes', () => {
     for (const item of items) active.set(item);
     const linked = () =>
       items.filter((item) => getAtomNode(item).observerRefs?.live);
-    expect(linked().length).toBeLessThanOrEqual(2);
-    const cached = selected[ATOM_SYMBOL].dependencies;
-    expect(cached.length).toBeLessThanOrEqual(3);
-    expect(selected[ATOM_SYMBOL].previousOrder.revision).toBeDefined();
+    expect(linked()).toEqual(items.slice(-2));
+    const node = getAtomNode(selected);
+    if (!('dependencies' in node)) throw new Error('Expected a computation');
+    expect(node.dependencies).toHaveLength(3);
+    expect(node.dependencies[2].source).toBe(getAtomNode(items[998]));
     expect(selected()).toBe(999);
     sub.destroy();
     expect(linked()).toHaveLength(0);
-    expect(selected[ATOM_SYMBOL].previousOrder).toBeUndefined();
+    expectObservers(active);
+    expectObservers(selected);
+    expect(node.dependencies).toHaveLength(2);
+    expect(node.dependencies[0].source).toBe(getAtomNode(active));
+    expect(node.dependencies[1].source).toBe(getAtomNode(items[999]));
   });
 
   it('honors a branch read early in a batch on the next pass', () => {
@@ -1099,7 +1105,7 @@ describe('computed lifetimes', () => {
   it.each([
     false,
     true,
-  ])('reuses a returning branch position only for the same revision (changed = %s)', (changed) => {
+  ])('queues a returning branch behind an active sibling (changed = %s)', (changed) => {
     const source = atom(1);
     const gate = atom(true);
     const shared = compute(source);
@@ -1107,26 +1113,31 @@ describe('computed lifetimes', () => {
     const sibling = compute(shared);
     const log: string[] = [];
     const scope = createScope();
-    scope.syncEffect(selected, () => log.push('selected'));
-    scope.syncEffect(sibling, () => log.push('sibling'));
+    scope.syncEffect(selected, (v) => log.push('selected' + v));
+    scope.syncEffect(sibling, (v) => log.push('sibling' + v));
 
     gate.set(false);
     expectObservers(shared, 1);
+    log.length = 0;
     if (changed) source.set(2);
     gate.set(true);
+    expect(log).toEqual(changed ? ['sibling2', 'selected2'] : ['selected1']);
     log.length = 0;
     source.set(3);
-    expect(log).toEqual(
-      changed ? ['sibling', 'selected'] : ['selected', 'sibling'],
-    );
+    expect(log).toEqual(['sibling3', 'selected3']);
     scope.destroy();
     for (const input of [gate, source, shared]) expectObservers(input);
   });
 
   it.each([
-    true,
-    false,
-  ])('keeps the first write position across a branch switch (sync = %s)', (sync) => {
+    { sync: true, earlier: 0 },
+    { sync: false, earlier: 0 },
+    { sync: true, earlier: 1 },
+    { sync: false, earlier: 1 },
+  ])('only attached inputs queue a reader in a nested batch (input = $earlier, sync = $sync)', ({
+    sync,
+    earlier,
+  }) => {
     const index = atom(0);
     const inputs = [atom(1), atom(1), atom(1)];
     const selected = compute(() => inputs[index()]());
@@ -1145,22 +1156,24 @@ describe('computed lifetimes', () => {
     runEffects();
     index.set(2);
     runEffects();
+    // The immediately preceding atom can still invalidate selected once.
     expectObservers(inputs[0]);
+    expectObservers(inputs[1], 1);
     log.length = 0;
 
     batch(() => {
-      inputs[0].set(2);
+      inputs[earlier].set(2);
       batch(() => inputs[2].set(2));
       expect(log).toEqual([]);
     });
     runEffects();
-    expect(log).toEqual(['selected2', 'direct2']);
+    expect(log).toEqual(earlier === 1 ? ['selected2', 'direct2'] : ['direct2']);
     direct.destroy();
-    expect(selected[ATOM_SYMBOL].previousOrder).toBeUndefined();
+    expect(selected()).toBe(2);
     for (const input of [index, selected, ...inputs]) expectObservers(input);
   });
 
-  it('keeps a new subscription behind earlier writes when a batch throws', () => {
+  it('delivers a pending initial call before later writes when a batch throws', () => {
     const index = atom(0);
     const inputs = [atom(1), atom(1), atom(1)];
     const selected = compute(() => inputs[index()]());
@@ -1180,7 +1193,7 @@ describe('computed lifetimes', () => {
         throw new Error('stop');
       }),
     ).toThrow('stop');
-    expect(log).toEqual(['selected2', 'new2', 'direct2']);
+    expect(log).toEqual(['new2', 'direct2', 'selected2']);
     scope.destroy();
     for (const input of [selected, index, ...inputs]) expectObservers(input);
   });
@@ -1217,7 +1230,7 @@ describe('computed lifetimes', () => {
   it.each([
     false,
     true,
-  ])('respects the sibling position on a shared former input (first = %s)', (first) => {
+  ])('lets an active sibling cancel a switched reader (reader first = %s)', (first) => {
     const a = atom(1);
     const b = atom(1);
     const flag = atom(true);
@@ -1241,12 +1254,13 @@ describe('computed lifetimes', () => {
       a.set(2);
       b.set(2);
     });
-    expect(log).toEqual(first ? ['x2', 'y2'] : ['y2']);
+    expect(log).toEqual(['y2']);
+    expect(x()).toBe(2);
     other.destroy();
     for (const input of [a, b, shared, flag, x, y]) expectObservers(input);
   });
 
-  it('keeps direct siblings in order when a branch enables batch ordering', () => {
+  it('keeps direct siblings in subscription order after a branch detaches', () => {
     const source = atom(1);
     const flag = atom(true);
     const shared = compute(source);
@@ -1266,7 +1280,7 @@ describe('computed lifetimes', () => {
       expectObservers(input);
   });
 
-  it('keeps the positions of several removed inputs until reattachment', () => {
+  it('reattaches several inputs after their existing readers', () => {
     const a = atom(1);
     const b = atom(1);
     const left = compute(a);
@@ -1278,9 +1292,9 @@ describe('computed lifetimes', () => {
     const log: string[] = [];
     const scope = createScope();
     scope.syncEffect(right, () => {});
-    scope.syncEffect(value, () => log.push('value'));
-    scope.syncEffect(sibling, () => log.push('sibling'));
-    scope.syncEffect(alternate, () => log.push('direct'));
+    scope.syncEffect(value, (v) => log.push('value' + v));
+    scope.syncEffect(sibling, (v) => log.push('sibling' + v));
+    scope.syncEffect(alternate, (v) => log.push('direct' + v));
     flag.set(false);
     expectObservers(left, 1);
     expectObservers(right, 1);
@@ -1289,12 +1303,14 @@ describe('computed lifetimes', () => {
       b.set(2);
       alternate.set(3);
     });
-    expect(log).toEqual(['value', 'direct']);
+    expect(log).toEqual(['direct3', 'value3']);
 
     flag.set(true);
+    expectObservers(left, 2);
+    expectObservers(right, 2);
     log.length = 0;
     a.set(2);
-    expect(log).toEqual(['value', 'sibling']);
+    expect(log).toEqual(['sibling2', 'value4']);
     scope.destroy();
     for (const input of [a, b, left, right, flag, alternate, value, sibling]) {
       expectObservers(input);
