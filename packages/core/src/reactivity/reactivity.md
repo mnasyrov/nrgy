@@ -210,6 +210,11 @@ Only a new revision changes the reader's position in the source list.
 For a selector and two alternatives only the third slot remains to check
 after the first two.
 
+When a computed input matches the expected slot, the getter updates the
+read count and dependency mask even if the revision is unchanged. This
+keeps lazy validation correct after the last observer leaves. Only plain
+atoms can be retired, so the getter can skip resetting that flag here.
+
 If the only unread input is a plain atom that remains connected at the
 same revision, it keeps the last slot and contributes to the dependency
 mask on every evaluation. The runtime records the branch switch the first

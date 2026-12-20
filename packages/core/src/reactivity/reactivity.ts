@@ -1783,7 +1783,13 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
     if (pos === 2 && inputs[1].source === node) return node.value;
     const ref = inputs[pos];
     if (ref?.source === node) {
-      readInput(node, reader, ref, pos);
+      // Only a plain atom can be a retired input.
+      reader.reads = pos + 1;
+      reader.inputMask |= node.inputMask;
+      if (ref.revision !== node.revision) {
+        ref.revision = node.revision ?? revisionOf(node);
+        recordRead(ref, node);
+      }
       return node.value;
     }
   }

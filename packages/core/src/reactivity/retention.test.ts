@@ -681,6 +681,30 @@ describe('computed lifetimes', () => {
     expectObservers(b);
   });
 
+  it('tracks an unchanged computed input through detachment and reactivation', () => {
+    const a = atom(1);
+    const b = atom(2);
+    const child = compute(() => b() * 2);
+    const parent = compute(() => a() + child());
+    const seen: number[] = [];
+    const first = syncEffect(parent, (v) => seen.push(v));
+    a.set(3);
+    first.destroy();
+    expectObservers(child);
+    expectObservers(b);
+
+    // The second read of child used the same slot and the same revision.
+    // Its input mask must still invalidate the now detached parent.
+    b.set(4);
+    expect(parent()).toBe(11);
+    const second = syncEffect(parent, (v) => seen.push(v));
+    expectObservers(child, 1);
+    b.set(5);
+    expect(seen).toEqual([5, 7, 11, 13]);
+    second.destroy();
+    for (const input of [a, b, child, parent]) expectObservers(input);
+  });
+
   it('keeps one edge per sibling on an unchanged dependency', () => {
     const a = atom(0);
     const b = atom(1);
