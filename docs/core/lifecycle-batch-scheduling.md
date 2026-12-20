@@ -97,10 +97,12 @@ the batch.
 - Within each queue, pending effects keep their place. Repeated writes
   coalesce until delivery. The effect reads the current value when it runs.
   A callback can cancel a pending effect or make another write.
-- With unchanged dependencies, independent writes are delivered in the
-  order they first scheduled their readers. For a single write, direct
-  subscriptions to that atom run in subscription order before derived
-  readers in the same queue.
+- Independent writes schedule readers in the order of the writes. When
+  one write adds several direct subscribers of the same atom to a queue,
+  they enter in subscription order, before derived readers added by that
+  write. An initial call already in the queue keeps its place. For example,
+  if X is subscribed and a batch subscribes Y before writing to the atom,
+  Y can run before X. The next write after the queue drains runs X before Y.
 - After a branch switch, an earlier read of a former input can affect
   priority. The exact relative order of independent dynamic branches is
   unspecified. If one operation must precede another, use a single effect

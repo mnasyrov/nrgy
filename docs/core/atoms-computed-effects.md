@@ -38,7 +38,8 @@ Important properties:
 - An atom is a function. Call it to read the current value.
 - A source atom exposes `set()`, `update()`, `mutate()`, and `destroy()`.
 - `withUpdates()` lets you define named update helpers on top of the atom.
-- Equality can be customized through `equal`.
+- `atom()` and `compute()` use `Object.is` by default. Set `equal` to supply
+  a different comparison. Objects are compared by reference by default.
 - Cleanup can be attached through `onDestroy`.
 
 Use an atom for state that changes over time and must be observed by other
@@ -80,6 +81,18 @@ const selected = compute(() => {
 
 In this example, the active dependency can change between runs. That is why the
 computation must stay pure and deterministic.
+
+### What equality controls
+
+For an atom, an equal result from `set()` or `update()` leaves the previous
+value in place and does not trigger an update. Use a new object for changed
+data, or call `mutate()` to signal an in-place edit explicitly.
+
+For a computed value, `equal` compares the result **after** evaluation.
+When it returns true, the previous value and version are kept. Direct
+effects see no value change. A downstream computation can still run.
+For example, `compute(() => count() % 2)` keeps its value when the count
+goes from 1 to 3. Do not rely on a particular number of evaluations.
 
 Rules for computed expressions:
 

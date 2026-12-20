@@ -113,8 +113,10 @@ The first evaluation, retries and detached validation retain the full checks.
 
 Each effect has one source because `effect()` combines array inputs first.
 On the first tracked read, the effect node itself becomes the reverse link
-in the source's observer list. It stores the source, slot index and read
-position. Later reads reuse the same link.
+in the source's observer list. It stores the source, slot index and
+registration order. Later reads update the batch cursor without moving
+the subscription. A pending initial call or a nested write can change
+delivery order for the current queue without affecting the next write.
 
 A subscription binds `destroy` to the effect node. The function works when
 extracted from the handle. Before calling `onDestroy`, the runtime removes

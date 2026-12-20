@@ -1255,10 +1255,16 @@ function readInput(
   }
 }
 
+// A queued initial delivery or a nested write can run a later subscriber
+// first. Update the batch cursor without changing the subscription order.
+function recordEffectRead(ref: ObserverRef): void {
+  if (ref.index >= 0) ref.source.observerRefs!.lastRead = ref.index;
+}
+
 function registerEffect(source: Source, observer: EffectNode<any>): void {
   if (observer.isDestroyed) return;
   if (observer.ref) {
-    recordRead(observer.ref, observer.ref.source);
+    recordEffectRead(observer.ref);
     return;
   }
   // Array inputs have already been combined into one source by effect().
@@ -2852,7 +2858,7 @@ export function runEffect<T>(node: EffectNode<T>): void {
     resultError = error;
   }
   if (node.isDestroyed) return;
-  if (ref) recordRead(ref, ref.source);
+  if (ref) recordEffectRead(ref);
 
   try {
     const sourceVersion =
