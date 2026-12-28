@@ -739,6 +739,7 @@ function createSourceAtom<T>(storage: AtomStorage<T>): SourceAtom<T> {
   const node = storage.node;
   const source = (() => getAtomValue(storage)) as SourceAtom<T>;
   source[ATOM_SYMBOL] = node;
+  source.get = source;
   source.destroy = () => destroyAtom(storage);
   source.set = (value: T) => setAtomValue(storage, value);
   source.update = (updater: (value: T) => T) =>
@@ -1549,6 +1550,7 @@ export const compute: ComputeFn = function <T>(
 function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
   const computed = (getComputedValue<T>).bind(node) as Atom<T>;
   computed[ATOM_SYMBOL] = node;
+  computed.get = computed;
 
   return computed;
 }

@@ -31,6 +31,8 @@ runtime behavior.
 ### `Atom<T>`
 
 - Zero-argument function returning the current value `T`.
+- Starting in 2.1, `get(): T` reads the same value and tracks the same
+  dependencies. It can be passed as a callback without binding.
 - Marked with the internal `ATOM_SYMBOL` so the runtime can recognize it.
 
 ### `DestroyableAtom<T>`
@@ -64,7 +66,7 @@ runtime behavior.
 import type { Atom, EffectOptions, SourceAtom } from '@nrgyjs/core';
 
 function connect(source: SourceAtom<number>, observer: (value: number) => void) {
-  observer(source());
+  observer(source.get());
 }
 
 const options: EffectOptions = {

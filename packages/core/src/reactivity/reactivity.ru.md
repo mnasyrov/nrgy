@@ -462,6 +462,14 @@
 
 ## Описание публичного API
 
+### Чтение атома через `a()` и `a.get()`
+
+Начиная с 2.1 обе формы используют одну и ту же функцию чтения у источников,
+вычисляемых атомов и представлений от `withUpdates()`. Метод можно извлечь
+без привязки к объекту через `const read = a.get`. Вызов `read()` внутри
+вычисления регистрирует зависимость. Само получение ссылки на метод
+не запускает вычисление.
+
 ### `atom<T>(initialValue, options?): SourceAtom<T>`
 
 - `initialValue`: начальное значение источника.
@@ -499,7 +507,8 @@
 
 ### `isAtom(value): boolean`
 
-- Проверяет, является ли значение объектом/функцией Atom API.
+- Проверяет внутреннюю метку на функции атома. Атомы из 2.0 тоже проходят
+  эту проверку. Если поставщик атома может использовать 2.0, читайте через `a()`.
 
 ### `getAtomLabel(source): string | undefined`
 
@@ -512,7 +521,7 @@ import { atom, compute, effect } from '@nrgyjs/core';
 
 const price = atom(10);
 const quantity = atom(2);
-const total = compute(() => price() * quantity(), { label: 'total' });
+const total = compute(() => price.get() * quantity(), { label: 'total' });
 
 const subscription = effect(total, (value) => {
   console.log('Total:', value);

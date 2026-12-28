@@ -31,6 +31,8 @@
 ### `Atom<T>`
 
 - Функция без аргументов, возвращающая текущее значение `T`.
+- С версии 2.1 метод `get(): T` читает то же значение и отслеживает те же
+  зависимости. Его можно передавать как функцию без привязки к объекту.
 - Маркирована внутренним `ATOM_SYMBOL` для распознавания в runtime.
 
 ### `DestroyableAtom<T>`
@@ -64,7 +66,7 @@
 import type { Atom, EffectOptions, SourceAtom } from '@nrgyjs/core';
 
 function connect(source: SourceAtom<number>, observer: (value: number) => void) {
-  observer(source());
+  observer(source.get());
 }
 
 const options: EffectOptions = {

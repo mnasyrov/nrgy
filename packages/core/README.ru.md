@@ -85,11 +85,15 @@ pnpm add @nrgyjs/core
 
 ## Примеры использования
 
+С версии 2.1 любой атом можно читать через `count.get()` или `count()`.
+Обе формы отслеживают зависимости, поэтому переходить на новый синтаксис
+можно по одному выражению.
+
 ```ts
 import { atom, compute, effect } from '@nrgyjs/core';
 
 const count = atom(1);
-const doubled = compute(() => count() * 2);
+const doubled = compute(() => count.get() * 2);
 
 const subscription = effect(doubled, (value) => {
   console.log(value);

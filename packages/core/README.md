@@ -74,11 +74,14 @@ pnpm add @nrgyjs/core
 
 ## Usage Examples
 
+From 2.1, you can read any atom with `count.get()` or `count()`. Both forms
+track dependencies, so you can migrate one expression at a time.
+
 ```ts
 import { atom, compute, effect } from '@nrgyjs/core';
 
 const count = atom(1);
-const doubled = compute(() => count() * 2);
+const doubled = compute(() => count.get() * 2);
 
 const subscription = effect(doubled, (value) => {
   console.log(value);

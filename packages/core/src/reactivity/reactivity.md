@@ -438,6 +438,13 @@ and rethrows the first exception. Further writes and repeated calls to
 
 ## Public API Description
 
+### Reading an atom with `a()` or `a.get()`
+
+Starting in 2.1, both forms use the same reader for sources, computed atoms
+and views returned by `withUpdates()`. A detached `const read = a.get`
+works without binding. Calling `read()` inside a computation tracks the
+dependency. Reading the method reference alone leaves the computation lazy.
+
 ### `atom<T>(initialValue, options?): SourceAtom<T>`
 
 - `initialValue`: initial source value.
@@ -475,7 +482,8 @@ running their handlers.
 
 ### `isAtom(value): boolean`
 
-- Checks whether a value implements the Atom API contract.
+- Checks the runtime marker on a callable atom. Atoms created by 2.0 also
+  pass this check. Keep using `a()` when a provider may still use 2.0.
 
 ### `getAtomLabel(source): string | undefined`
 
@@ -488,7 +496,7 @@ import { atom, compute, effect } from '@nrgyjs/core';
 
 const price = atom(10);
 const quantity = atom(2);
-const total = compute(() => price() * quantity(), { label: 'total' });
+const total = compute(() => price.get() * quantity(), { label: 'total' });
 
 const subscription = effect(total, (value) => {
   console.log('Total:', value);
