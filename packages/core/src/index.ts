@@ -32,6 +32,7 @@ export type {
   EffectSubscription,
   SourceAtom,
 } from './reactivity/types';
+export { withUpdates } from './reactivity/withUpdates';
 
 //
 // Scope

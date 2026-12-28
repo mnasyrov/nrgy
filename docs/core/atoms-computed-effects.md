@@ -57,6 +57,23 @@ count.updates.increase();
 count.updates.decrease(2);
 ```
 
+Starting in 2.1 you can also call the standalone function. It returns a
+view with its own actions. Both the view and the original atom read and
+update the same value and share their lifetime.
+
+```ts
+import { atom, withUpdates } from '@nrgyjs/core';
+
+const source = atom(2);
+const counter = withUpdates(source, {
+  add: (value, by: number) => value + by,
+});
+
+counter.updates.add(3);
+counter.get(); // 5
+source(); // 5
+```
+
 ### Migrating reads to `get()`
 
 Existing calls keep working in 2.1. Both forms read the same reactive value.

@@ -60,6 +60,23 @@ count.updates.increase();
 count.updates.decrease(2);
 ```
 
+С версии 2.1 доступна и отдельная функция. Она возвращает представление
+с собственными действиями. Представление и исходный атом разделяют
+значение и время жизни.
+
+```ts
+import { atom, withUpdates } from '@nrgyjs/core';
+
+const source = atom(2);
+const counter = withUpdates(source, {
+  add: (value, by: number) => value + by,
+});
+
+counter.updates.add(3);
+counter.get(); // 5
+source(); // 5
+```
+
 ### Переход на `get()`
 
 В версии 2.1 прежние вызовы продолжают работать. Обе формы читают одно и то же

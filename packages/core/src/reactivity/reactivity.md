@@ -516,3 +516,11 @@ const both = combineAtoms([first, second]);
 console.log(both()); // ['A', 'B']
 ```
 
+## Named updates
+
+Use `withUpdates(source, actions)` or `source.withUpdates(actions)`. Both return
+a callable view with its own actions over the same value and lifetime. The
+standalone function calls the source method, including on sources created
+with an earlier 2.x release. The method can still be passed as a callback.
+
+[`withUpdates`](withUpdates.md)
