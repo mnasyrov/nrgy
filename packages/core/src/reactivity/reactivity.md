@@ -42,8 +42,8 @@ the reader checks the edge revision and whether the edge is still active.
 If both match, only the read count and the input mask need updating.
 The mask is rebuilt on every evaluation, including unchanged inputs.
 A retired edge must be reactivated even if its revision still matches.
-The reader captures the graph node alongside the storage. The node
-itself still has no reference back to the stored value or callbacks.
+The reader accesses the graph node through the storage. The node itself
+has no reference back to the stored value or callbacks.
 
 An observed computation holds one indexed reverse link per dependency. When
 its last reader leaves, the runtime disconnects the upstream chain.
