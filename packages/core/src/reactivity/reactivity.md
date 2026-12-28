@@ -37,6 +37,14 @@ control over deferred effects.
 
 ## Observer lifetime
 
+When a computation reads the same source in the same position again,
+the reader checks the edge revision and whether the edge is still active.
+If both match, only the read count and the input mask need updating.
+The mask is rebuilt on every evaluation, including unchanged inputs.
+A retired edge must be reactivated even if its revision still matches.
+The reader captures the graph node alongside the storage. The node
+itself still has no reference back to the stored value or callbacks.
+
 An observed computation holds one indexed reverse link per dependency. When
 its last reader leaves, the runtime disconnects the upstream chain.
 It follows single-input nodes until another reader still needs an input.
@@ -438,13 +446,6 @@ and rethrows the first exception. Further writes and repeated calls to
 
 ## Public API Description
 
-### Reading an atom with `a()` or `a.get()`
-
-Starting in 2.1, both forms use the same reader for sources, computed atoms
-and views returned by `withUpdates()`. A detached `const read = a.get`
-works without binding. Calling `read()` inside a computation tracks the
-dependency. Reading the method reference alone leaves the computation lazy.
-
 ### `atom<T>(initialValue, options?): SourceAtom<T>`
 
 - `initialValue`: initial source value.
@@ -482,8 +483,7 @@ running their handlers.
 
 ### `isAtom(value): boolean`
 
-- Checks the runtime marker on a callable atom. Atoms created by 2.0 also
-  pass this check. Keep using `a()` when a provider may still use 2.0.
+- Checks whether a value implements the Atom API contract.
 
 ### `getAtomLabel(source): string | undefined`
 
@@ -496,7 +496,7 @@ import { atom, compute, effect } from '@nrgyjs/core';
 
 const price = atom(10);
 const quantity = atom(2);
-const total = compute(() => price.get() * quantity(), { label: 'total' });
+const total = compute(() => price() * quantity(), { label: 'total' });
 
 const subscription = effect(total, (value) => {
   console.log('Total:', value);

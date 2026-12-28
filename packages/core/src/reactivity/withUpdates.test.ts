@@ -3,6 +3,20 @@ import { atom, compute, isAtom, syncEffect, withUpdates } from '../index';
 import { getAtomNode } from './reactivity';
 
 describe('withUpdates(source, updates)', () => {
+  it('preserves the callable 2.x reader shape on sources and views', () => {
+    const source = atom(1);
+    const view = withUpdates(source, { get: (value) => value + 1 });
+    const derived = compute(() => view() * 2);
+    for (const read of [source, view, derived]) {
+      expect('get' in read).toBe(false);
+    }
+    expectTypeOf(source).not.toHaveProperty('get');
+    expectTypeOf(derived).not.toHaveProperty('get');
+    view.updates.get();
+    expect(derived()).toBe(4);
+    source.destroy();
+  });
+
   it('shares state and lifetime, while keeping action sets independent', () => {
     const done = vi.fn();
     const source = atom(1, { onDestroy: done });
@@ -23,10 +37,6 @@ describe('withUpdates(source, updates)', () => {
     source.set(10);
     expect(a()).toBe(10);
     expect(b()).toBe(10);
-    expectTypeOf(a.get()).toEqualTypeOf<number>();
-    const { get } = b;
-    expect(get()).toBe(10);
-    expect(a.get()).toBe(source.get());
     expect(log).toEqual([1, 3, 6, 10]);
     read.destroy();
     a.destroy();

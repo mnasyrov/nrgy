@@ -35,7 +35,7 @@ const user = atom(
 
 Important properties:
 
-- Read the current value with `a()` or, starting in 2.1, `a.get()`.
+- An atom is a function. Call it to read the current value.
 - A source atom exposes `set()`, `update()`, `mutate()`, and `destroy()`.
 - `withUpdates()` lets you define named update helpers on top of the atom.
 - `atom()` and `compute()` use `Object.is` by default. Set `equal` to supply
@@ -70,28 +70,9 @@ const counter = withUpdates(source, {
 });
 
 counter.updates.add(3);
-counter.get(); // 5
+counter(); // 5
 source(); // 5
 ```
-
-### Migrating reads to `get()`
-
-Existing calls keep working in 2.1. Both forms read the same reactive value.
-You can also extract the method and call it later.
-
-```ts
-const read = count.get;
-count.set(5);
-read(); // 5
-```
-
-Update the package that creates the atom before switching its callers to
-`get()`. Atoms created by 2.0 lack this method. Keep using `a()` for inputs
-that can still come from 2.0. When writing a test double for `Atom<T>`,
-provide both forms or use `atom()` to create it.
-
-In 2.1, `get` is an enumerable own property. If you copy atom methods with
-`Object.assign` or spread syntax, check for an existing `get` in the target.
 
 ## Compute
 
@@ -102,8 +83,7 @@ import { atom, compute } from '@nrgyjs/core';
 
 const price = atom(100);
 const quantity = atom(2);
-const total = compute(() => price.get() * quantity(), { label: 'total' });
-total.get(); // 200
+const total = compute(() => price() * quantity(), { label: 'total' });
 ```
 
 `compute()` uses dynamic dependency tracking. It subscribes to the atoms that

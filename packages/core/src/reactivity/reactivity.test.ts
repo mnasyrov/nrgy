@@ -3,6 +3,43 @@ import { batch } from '../utils/batch';
 import { atom, compute, getAtomNode, RUNTIME, syncEffect } from './reactivity';
 
 describe('Reactivity tests', () => {
+  test('A returned input with the same revision becomes active again', () => {
+    const gate = atom(true);
+    const input = atom(2);
+    const total = compute(() => (gate() ? input() + input() : 0));
+    const seen: number[] = [];
+    let destroyed = 0;
+    const sub = syncEffect(total, (value) => seen.push(value), {
+      onDestroy: () => destroyed++,
+    });
+
+    gate.set(false);
+    gate.set(true);
+    expect(seen).toEqual([4, 0, 4]);
+    expect(destroyed).toBe(0);
+    input.destroy();
+    expect(destroyed).toBe(1);
+    sub.destroy();
+    gate.destroy();
+    expect(destroyed).toBe(1);
+  });
+
+  test('Unchanged positions still contribute to the next input mask', () => {
+    for (const size of [2, 32]) {
+      const inputs = Array.from({ length: size }, () => atom(0));
+      const sum = compute(() =>
+        inputs.reduce((value, input) => value + input(), 0),
+      );
+      expect(sum()).toBe(0);
+      for (const [index, input] of inputs.entries()) {
+        input.set(1);
+        expect(sum()).toBe(index + 1);
+        expect(sum()).toBe(index + 1);
+      }
+      for (const input of inputs) input.destroy();
+    }
+  });
+
   test('Retired inputs can move, reconnect and leave the index', () => {
     for (const first of [0, 11]) {
       const values = Array.from({ length: 24 }, (_, i) => atom(i + 1));

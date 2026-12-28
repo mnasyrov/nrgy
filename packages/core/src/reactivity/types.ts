@@ -5,12 +5,10 @@ import { ATOM_SYMBOL } from './reactivity';
 /**
  * A reactive value which notifies observers of any changes.
  *
- * Read the current value with `source()` or `source.get()`.
+ * Atoms are functions that return their current value. To access the current value of an atom,
+ * call it.
  */
 export type Atom<T> = (() => T) & {
-  /** Reads the current value with the same dependency tracking as `source()`. */
-  get(): T;
-
   /** @internal */
   [ATOM_SYMBOL]: any;
 };

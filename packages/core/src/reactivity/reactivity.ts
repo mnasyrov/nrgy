@@ -739,7 +739,6 @@ function createSourceAtom<T>(storage: AtomStorage<T>): SourceAtom<T> {
   const node = storage.node;
   const source = (() => getAtomValue(storage)) as SourceAtom<T>;
   source[ATOM_SYMBOL] = node;
-  source.get = source;
   source.destroy = () => destroyAtom(storage);
   source.set = (value: T) => setAtomValue(storage, value);
   source.update = (updater: (value: T) => T) =>
@@ -959,7 +958,13 @@ function getAtomValue<T>(storage: AtomStorage<T>): T {
   if (pos === 2 && inputs[0].source === node) return storage.value;
   const next = inputs[pos];
   if (next?.source === node) {
-    readInput(node, observer, next, pos);
+    // A retired input must rejoin the active prefix even on a revision hit.
+    if (next.revision === node.revision && !next.retired) {
+      observer.reads = pos + 1;
+      observer.inputMask |= node.inputMask;
+    } else {
+      readInput(node, observer, next, pos);
+    }
   } else if (
     (!pos || inputs[pos - 1].source !== node) &&
     (pos <= 2 || inputs[pos - 2].source !== node)
@@ -1550,7 +1555,6 @@ export const compute: ComputeFn = function <T>(
 function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
   const computed = (getComputedValue<T>).bind(node) as Atom<T>;
   computed[ATOM_SYMBOL] = node;
-  computed.get = computed;
 
   return computed;
 }
