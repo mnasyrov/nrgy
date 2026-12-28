@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0-rc.0) (2026-12-28)
+
+### Features
+
+* **core:** add get as a detached atom reader alongside callable reads ([19b22d5](https://github.com/mnasyrov/nrgy/commit/19b22d52bacb326dc06b6e29075d7dedd677f168))
+* **core:** export standalone withUpdates and keep the source method ([f1d99a4](https://github.com/mnasyrov/nrgy/commit/f1d99a4cf3bad2a8a11a9cd85168b6abf76d114a))
+
+### Performance Improvements
+
+* **core:** integrate G17 reactivity and lifecycle fixes for 2.1 ([d531ae9](https://github.com/mnasyrov/nrgy/commit/d531ae92840032893ef4f0a47739350bf2d02954))
+
 # [2.0.0](https://github.com/mnasyrov/nrgy/compare/v1.0.5...v2.0.0) (2026-09-18)
 
 ### Features
