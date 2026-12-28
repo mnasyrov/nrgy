@@ -68,6 +68,9 @@ pnpm add @nrgyjs/core
 - [mergeAtoms](./src/utils/mergeAtoms.ru.md): объединение нескольких атомов.
 - [readonlyAtom](./src/utils/readonlyAtom.ru.md): read-only представление
   атома.
+- [runAsUntracked](./src/utils/runAsUntracked.ru.md) приостанавливает
+  отслеживание зависимостей для текущего наблюдателя. Попытка записи в
+  действующий атом внутри `compute()` по-прежнему вызывает `AtomUpdateError`.
 - [runEffects](./src/utils/runEffects.ru.md): принудительный запуск очереди
   эффектов.
 - [controller](./src/mvc/controller.ru.md): декларации контроллеров и

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { runAsUntracked } from '../utils/runAsUntracked';
 import { runEffects } from '../utils/runEffects';
 
 import {
@@ -92,6 +93,31 @@ describe('WritableAtom', () => {
   });
 
   describe('update()', () => {
+    it('ignores updates after destruction and discards an update that destroys its atom', () => {
+      const store = atom(1);
+      store.update(() => {
+        store.destroy();
+        return 2;
+      });
+      const updater = vi.fn(() => 3);
+      store.update(updater);
+      expect(updater).not.toHaveBeenCalled();
+      expect(store()).toBe(1);
+    });
+
+    it('rejects an update before the updater can mutate the object in place', () => {
+      const store = atom({ value: 1 });
+      const derived = compute(() =>
+        store.update((state) => {
+          state.value = 2;
+          return state;
+        }),
+      );
+
+      expect(derived).toThrow(AtomUpdateError);
+      expect(store()).toEqual({ value: 1 });
+    });
+
     it('should apply a mutation to the store', () => {
       const store = atom({ value: 1 });
       store.update((state) => ({ value: state.value + 10 }));
@@ -184,6 +210,19 @@ describe('WritableAtom', () => {
 
       expect(store()).toBe(1);
 
+      store.destroy();
+      expect(store()).toBe(0);
+    });
+
+    it('guards computed writes even while the atom is being destroyed', () => {
+      const store: SourceAtom<number> = atom(1, {
+        onDestroy: () => {
+          const derived = compute(() => runAsUntracked(() => store.set(2)));
+          expect(derived).toThrow(AtomUpdateError);
+          expect(store()).toBe(1);
+          store.set(0);
+        },
+      });
       store.destroy();
       expect(store()).toBe(0);
     });

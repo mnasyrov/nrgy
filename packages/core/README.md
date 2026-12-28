@@ -61,6 +61,9 @@ pnpm add @nrgyjs/core
 - [mapAtom](./src/utils/mapAtom.md): Derived atom transformation.
 - [mergeAtoms](./src/utils/mergeAtoms.md): Combine several atoms into one.
 - [readonlyAtom](./src/utils/readonlyAtom.md): Read-only atom projection.
+- [runAsUntracked](./src/utils/runAsUntracked.md) suspends dependency tracking
+  for the current observer. Writes to live atoms inside `compute()` still
+  throw `AtomUpdateError`.
 - [runEffects](./src/utils/runEffects.md): Manual scheduler flush helper.
 - [controller](./src/mvc/controller.md): Controller declarations and
   extensions.

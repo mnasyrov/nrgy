@@ -750,8 +750,7 @@ describe('Tracked context in the computed expression with implicit dependencies'
       return value;
     });
 
-    // It is not possible to detect explicit invocation of ComputedNode.get();
-    expect(() => c()).not.toThrow(new AtomUpdateError('b'));
+    expect(c).toThrow(new AtomUpdateError('SourceAtom b'));
 
     const errorCallback = vi.fn();
     effect(c, () => {}, { onError: errorCallback });

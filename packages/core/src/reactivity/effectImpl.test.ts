@@ -39,7 +39,6 @@ function createEffectNode<T>(
     lastValueVersion: undefined,
     onDestroy: undefined,
     onError: undefined,
-    ref: undefined,
     scheduler: createScheduler(),
     sourceAtom: atom(undefined as T),
     type: NODE_TYPE_EFFECT,
@@ -53,6 +52,7 @@ describe('EffectNode internals', () => {
       const onDestroy = vi.fn();
       const node = createEffectNode({
         onDestroy,
+        onError: vi.fn(),
         sourceAtom: atom(1),
       });
 
@@ -62,6 +62,7 @@ describe('EffectNode internals', () => {
       expect(node.isDestroyed).toBe(true);
       expect(node.action).toBe(undefined);
       expect(node.onDestroy).toBe(undefined);
+      expect(node.onError).toBe(undefined);
       expect(node.scheduler).toBe(undefined);
       expect(node.sourceAtom).toBe(undefined);
       expect(onDestroy).toHaveBeenCalledTimes(1);

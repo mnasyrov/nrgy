@@ -38,7 +38,8 @@ Important properties:
 - An atom is a function. Call it to read the current value.
 - A source atom exposes `set()`, `update()`, `mutate()`, and `destroy()`.
 - `withUpdates()` lets you define named update helpers on top of the atom.
-- Equality can be customized through `equal`.
+- `atom()` and `compute()` use `Object.is` by default. Set `equal` to supply
+  a different comparison. Objects are compared by reference by default.
 - Cleanup can be attached through `onDestroy`.
 
 Use an atom for state that changes over time and must be observed by other
@@ -81,6 +82,18 @@ const selected = compute(() => {
 In this example, the active dependency can change between runs. That is why the
 computation must stay pure and deterministic.
 
+### What equality controls
+
+For an atom, an equal result from `set()` or `update()` leaves the previous
+value in place and does not trigger an update. Use a new object for changed
+data, or call `mutate()` to signal an in-place edit explicitly.
+
+For a computed value, `equal` compares the result **after** evaluation.
+When it returns true, the previous value and version are kept. Direct
+effects see no value change. A downstream computation can still run.
+For example, `compute(() => count() % 2)` keeps its value when the count
+goes from 1 to 3. Do not rely on a particular number of evaluations.
+
 Rules for computed expressions:
 
 - Keep them pure.
@@ -89,8 +102,30 @@ Rules for computed expressions:
 - Avoid heavy sorting or large transformations if the result can be cached in a
   different layer.
 
-Computed atoms are a place for deterministic value derivation, not for workflow
-execution.
+### Writes inside `compute()`
+
+`runAsUntracked()` suspends dependency tracking for the current observer
+while its callback runs synchronously. Even nested calls preserve the write
+restriction inside `compute()`. A write to a live atom throws `AtomUpdateError`.
+
+If a computation used `runAsUntracked(() => target.set(value))`, return
+`value` from the computation and move the write into an event handler or
+a separate effect. Outside a computation, `runAsUntracked()` allows writes.
+Use `syncEffect()` when the target must update synchronously.
+
+```ts
+import { atom, compute, syncEffect } from '@nrgyjs/core';
+
+const count = atom(1);
+const doubled = compute(() => count() * 2);
+const target = atom(0);
+const subscription = syncEffect(doubled, (value) => target.set(value));
+
+count.set(2);
+target(); // 4
+```
+
+Call `subscription.destroy()` when the effect is no longer needed.
 
 Why state writes are forbidden inside `compute()`:
 

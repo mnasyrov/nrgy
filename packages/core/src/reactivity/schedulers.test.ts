@@ -137,6 +137,26 @@ describe('MicrotaskScheduler', () => {
 });
 
 describe('SyncTaskScheduler', () => {
+  it('drains nested tasks after the current task and respects a pause', () => {
+    const log: number[] = [];
+    const queue = createSyncTaskScheduler<ScheduledCallback>(callbackExecutor);
+    queue.schedule(() => {
+      log.push(1);
+      queue.schedule(() => {
+        log.push(3);
+        queue.pause();
+        queue.schedule(() => log.push(5));
+      });
+      log.push(2);
+      queue.schedule(() => log.push(4));
+    });
+    expect(log).toEqual([1, 2, 3]);
+    queue.schedule(() => log.push(6));
+    queue.resume();
+    expect(log).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(queue.isEmpty()).toBe(true);
+  });
+
   describe('runnableAction argument', () => {
     it('should be used to for execution of tasks', async () => {
       const scheduler =
