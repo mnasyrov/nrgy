@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+import { batch } from '../utils/batch';
+import { runAsUntracked } from '../utils/runAsUntracked';
+import { runEffects } from '../utils/runEffects';
+import {
+  atom,
+  type ComputedNode,
+  compute,
+  effect,
+  getAtomNode,
+  syncEffect,
+} from './reactivity';
+
+describe('stopping a warmed path at a stable result', () => {
+  it.each([
+    1, 8,
+  ])('leaves %i downstream caches alone until a different result', (width) => {
+    const x = atom(0);
+    let inputs = 0,
+      calls = 0;
+    const prefix = compute(() => x() + 2);
+    const parity = compute(() => {
+      inputs++;
+      return prefix() & 1;
+    });
+    const leaves = Array.from({ length: width }, (_, i) =>
+      compute(() => {
+        calls++;
+        return parity() + i;
+      }),
+    );
+    const seen: number[] = [];
+    const subs = leaves.map((f) => syncEffect(f, (v) => seen.push(v)));
+    for (let i = 1; i <= 64; i++) x.set(2 * i);
+    inputs = calls = 0;
+    seen.length = 0;
+    const before = (getAtomNode(leaves[0]) as ComputedNode<number>).status;
+    batch(() => {
+      x.set(129);
+      batch(() => x.set(131));
+      x.set(132);
+      expect(inputs).toBe(0);
+      expect(calls).toBe(0);
+      expect((getAtomNode(leaves[0]) as ComputedNode<number>).status).toBe(
+        before,
+      );
+    });
+    expect(inputs).toBe(1);
+    expect(calls).toBe(0);
+    expect(seen).toEqual([]);
+    x.set(133);
+    expect(calls).toBe(width);
+    expect(seen).toEqual(leaves.map((_, i) => i + 1));
+    x.set(135);
+    expect(calls).toBe(width);
+    subs.forEach((h) => h.destroy());
+    inputs = 0;
+    x.set(136);
+    expect(inputs).toBe(0);
+    expect(leaves[0]()).toBe(0);
+    expect(inputs).toBe(1);
+    x.destroy();
+  });
+  it('honours explicit reads, repeated writes and competing effects in a batch', () => {
+    const x = atom(0),
+      y = atom(0);
+    const parity = compute(() => x() & 1);
+    const leaf = compute(() => parity() + 10);
+    const seen: number[] = [];
+    const sub = syncEffect(leaf, (n) => seen.push(n)),
+      other = syncEffect(y, (n) => seen.push(n));
+    for (let i = 1; i <= 64; i++) x.set(2 * i);
+    seen.length = 0;
+    batch(() => {
+      x.set(129);
+      expect(leaf()).toBe(11);
+      x.set(130);
+      expect(parity()).toBe(0);
+      x.set(131);
+      y.set(99);
+      expect(seen).toEqual([]);
+    });
+    expect(seen).toEqual([11, 99]);
+    sub.destroy();
+    other.destroy();
+    x.destroy();
+    y.destroy();
+  });
+  it('does no work before delayed demand and releases a cancelled path', () => {
+    const x = atom(0);
+    let inputs = 0,
+      calls = 0;
+    const parity = compute(() => {
+      inputs++;
+      return x() & 1;
+    });
+    const leaf = compute(() => {
+      calls++;
+      return parity();
+    });
+    x.set(2);
+    expect(inputs).toBe(0);
+    const sub = effect(leaf, () => {});
+    runEffects();
+    for (let i = 2; i <= 64; i++) {
+      x.set(2 * i);
+      runEffects();
+    }
+    inputs = calls = 0;
+    x.set(129);
+    x.set(130);
+    expect(inputs).toBe(0);
+    runEffects();
+    expect([inputs, calls]).toEqual([1, 0]);
+    x.set(131);
+    sub.destroy();
+    runEffects();
+    expect(inputs).toBe(1);
+    expect(leaf()).toBe(1);
+    x.destroy();
+  });
+  it('delivers a failure once, including when caught downstream', () => {
+    const x = atom(0);
+    let failures = 0;
+    const parity = compute(() => {
+      const n = x();
+      if (n === 129) {
+        failures++;
+        throw Error('failed');
+      }
+      return n & 1;
+    });
+    const leaf = compute(() => {
+      try {
+        return parity();
+      } catch {
+        return -1;
+      }
+    });
+    const seen: number[] = [];
+    const sub = syncEffect(leaf, (n) => seen.push(n));
+    for (let i = 1; i <= 64; i++) x.set(2 * i);
+    x.set(129);
+    expect(failures).toBe(1);
+    x.set(131);
+    expect(seen).toEqual([0, -1, 1]);
+    sub.destroy();
+    x.destroy();
+  });
+  it('does not bypass an untracked read or mutable object', () => {
+    const x = atom(0),
+      hidden = atom(0);
+    const parity = compute(() => x() & 1);
+    const a = compute(() => parity() + runAsUntracked(hidden));
+    const b = compute(() => ({ n: parity() }));
+    let calls = 0;
+    const s = syncEffect(a, () => {}),
+      t = syncEffect(b, () => {
+        calls++;
+      });
+    for (let i = 1; i <= 64; i++) {
+      hidden.set(i);
+      x.set(i * 2);
+      expect(a()).toBe(i);
+    }
+    expect(calls).toBe(65);
+    s.destroy();
+    t.destroy();
+    x.destroy();
+    hidden.destroy();
+  });
+
+  it('keeps subscriber order after a dynamic cycle through the first reader', () => {
+    const x = atom(0);
+    const gate = compute((): number => (x() === 129 ? views[0]() : x() & 1));
+    const views = Array.from({ length: 8 }, (_, i) =>
+      compute((): number => gate() + i),
+    );
+    const seen: number[] = [];
+    const subs = views.map((view, i) =>
+      syncEffect(view, () => seen.push(i), { onError: () => seen.push(-1) }),
+    );
+    for (let i = 1; i <= 64; i++) x.set(2 * i);
+    seen.length = 0;
+    x.set(129);
+    expect(seen).toEqual(Array(8).fill(-1));
+    views.forEach((view) => expect(() => view()).toThrow('Detected cycle'));
+    seen.length = 0;
+    x.set(131);
+    expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    subs.forEach((h) => h.destroy());
+    x.destroy();
+  });
+});

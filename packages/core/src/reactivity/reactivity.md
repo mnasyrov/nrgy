@@ -524,3 +524,18 @@ standalone function calls the source method, including on sources created
 with an earlier 2.x release. The method can still be passed as a callback.
 
 [`withUpdates`](withUpdates.md)
+
+## Stop experiment for 2.1
+
+On a cached route, a previously stable scalar along a shared prefix can
+serve as a checkpoint. All active computations on the route must have one
+tracked input, scalar results and default equality. Observers must use the
+same scheduler. A write marks only the prefix stale and schedules effects
+normally. The first scheduled read refreshes the checkpoint. An unchanged
+version leaves the downstream computations live. A change, explicit read,
+competing write, error or graph edit resumes ordinary invalidation.
+
+Only one route may be suspended. The experiment preserves lazy reads and
+batch delivery, including intermediate reads inside a batch. Effect reads
+still run. Untracked inputs, custom equality and object outputs disable
+this shortcut. This branch makes no changes to the published API.

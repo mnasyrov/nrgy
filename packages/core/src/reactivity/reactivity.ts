@@ -127,6 +127,8 @@ export const COMPUTED_VALUE_ERROR = 2;
 export type ComputedNode<T> = BaseSourceNode & {
   type: typeof NODE_TYPE_COMPUTED;
   computation: Computation<T>;
+  // True after a scalar hit, false after an opaque read or unsafe result.
+  stopHint?: boolean;
   dependencies: ObserverRef[];
   reads: number;
   bySource: Map<Source, ObserverRef> | undefined;
@@ -227,6 +229,7 @@ export class Runtime {
    */
   runWithObserver<T>(node: ObserverNode | undefined, fn: () => T): T {
     const prev = this.activeObserver;
+    if (prev?.type === NODE_TYPE_COMPUTED) excludeStop(prev);
     const outer = this.hasOuterComputation;
     this.hasOuterComputation = outer || prev?.type === NODE_TYPE_COMPUTED;
     this.activeObserver = node;
@@ -878,6 +881,7 @@ let lastDestruction = 0;
 // Every subsequent reset must be visible before the next callback can
 // reuse that cache, even when no atom was written between the two reads.
 function beginReset(): void {
+  if (pendingStop) resumePropagation();
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
   lastDestruction = RUNTIME.epoch;
 }
@@ -945,7 +949,10 @@ function getAtomValue<T>(storage: AtomStorage<T>): T {
   const observer = RUNTIME.activeObserver;
   if (observer === undefined) return storage.value;
   const node = storage.node;
-  if (node.state !== ATOM_STATE_ALIVE) return storage.value;
+  if (node.state !== ATOM_STATE_ALIVE) {
+    if (observer.type === NODE_TYPE_COMPUTED) excludeStop(observer);
+    return storage.value;
+  }
   if (observer.type !== NODE_TYPE_COMPUTED) {
     registerEffect(node, observer);
     return storage.value;
@@ -1026,6 +1033,11 @@ function updateAtomValue<T>(
 }
 
 function commitAtomValue(node: AtomNode): void {
+  if (
+    pendingStop &&
+    (checkingStop || pendingStop.nodes[0].dependencies[0].source !== node)
+  )
+    resumePropagation();
   node.version = nextSafeInteger(node.version);
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
   RUNTIME.recentMasks[RUNTIME.epoch & 31] = node.inputMask;
@@ -1132,6 +1144,7 @@ function notifyMixedPair(
 const TRAVERSAL_LIMIT = 32768;
 const WARMUP_WRITES = 8;
 type Traversal = {
+  cut: number;
   linear: boolean;
   nodes: ComputedNode<any>[];
   effects: EffectNode<any>[];
@@ -1139,6 +1152,134 @@ type Traversal = {
 let traversals: WeakMap<AtomNode, Traversal | number> | undefined;
 let availableSlots = 0;
 let nextTraversalEpoch = 0;
+
+// One suspended traversal. A competing read/write or graph edit restores
+// ordinary invalidation before observing any value. No additional worklist.
+let pendingStop: Traversal | undefined;
+let checkingStop: Traversal | undefined;
+
+// Normally this same computation runs under the first reader. A dynamic
+// branch reading an ancestor on that stack is a cycle, even when the
+// ancestor is still LIVE because we have suspended invalidation.
+function checkStopCycle(route: Traversal, node: ComputedNode<any>): void {
+  let parent = route.effects[0].source;
+  while (parent && parent !== route.nodes[route.cut] && !('state' in parent)) {
+    if (node === parent) {
+      excludeStop(node);
+      throw new Error('Detected cycle in computations');
+    }
+    parent = parent.dependencies[0]?.source;
+  }
+}
+let failedStop: ComputedNode<any> | undefined;
+
+function excludeStop(node: ComputedNode<any>): void {
+  if (node.stopHint === false) return;
+  node.stopHint = false;
+  if (traversals && node.observerRefs?.live)
+    forgetTraversals(node.observerRefs);
+}
+
+function scalar(value: unknown): boolean {
+  return (
+    value === null || (typeof value !== 'object' && typeof value !== 'function')
+  );
+}
+
+// All paths to observers must cross the same gate. Below it, a unary
+// tree has no independent source that could invalidate a sibling.
+function chooseCut(
+  first: Observers,
+  nodes: ComputedNode<any>[],
+  effects: EffectNode<any>[],
+): number {
+  if (nodes.length < 2 || first.live !== 1 || !effects.length) return -1;
+  let cut = -1;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (
+      node.status !== COMPUTED_STATUS_LIVE ||
+      node.valueState !== COMPUTED_VALUE_SET ||
+      node.reads !== 1 ||
+      node.dependencies.length !== 1 ||
+      node.dependencies[0].retired ||
+      node.equal ||
+      node.stopHint === false ||
+      node.inputMask === -1 ||
+      !scalar(node.value)
+    )
+      return -1;
+    if (cut < 0) {
+      const list = node.observerRefs!;
+      if (i >= 32 || list.effects) return -1;
+      if (node.stopHint) cut = i;
+      else if (list.live !== 1) return -1;
+    }
+  }
+  if (cut < 0) return -1;
+  const scheduler = effects[0].scheduler;
+  for (const effect of effects) if (effect.scheduler !== scheduler) return -1;
+  return cut;
+}
+
+// Record only the prefix, leaving all downstream cache markers untouched.
+// Going through the normal scheduler preserves batch, cancellation and FIFO.
+function beginStop(route: Traversal): boolean {
+  const { nodes, effects, cut } = route;
+  if (
+    nodes[0].status !== COMPUTED_STATUS_LIVE ||
+    RUNTIME.activeObserver ||
+    RUNTIME.hasOuterComputation
+  )
+    return false;
+  for (const effect of effects)
+    if (effect.dirty || effect.isDestroyed) return false;
+  for (let i = 0; i <= cut; i++) invalidate(nodes[i], RUNTIME.epoch);
+  pendingStop = route;
+  if (effects.length === 1) notifyEffect(effects[0]);
+  else {
+    for (const effect of effects) effect.dirty = true;
+    deliverMarked(effects);
+  }
+  return true;
+}
+
+function resumePropagation(): void {
+  const route = pendingStop!;
+  pendingStop = undefined;
+  for (let i = route.cut + 1; i < route.nodes.length; i++)
+    invalidate(route.nodes[i], RUNTIME.epoch);
+}
+
+function resolveStop(effect: EffectNode<any>): void {
+  const route = pendingStop!;
+  if (
+    effect !== route.effects[0] ||
+    RUNTIME.activeObserver ||
+    RUNTIME.hasOuterComputation
+  ) {
+    resumePropagation();
+    return;
+  }
+  const gate = route.nodes[route.cut];
+  const version = gate.version;
+  checkingStop = route;
+  try {
+    getComputedValue.call(gate);
+  } catch {
+    // The first real reader must see this failure exactly once, including
+    // when its computation catches the error and returns a fallback.
+    if (gate.valueState === COMPUTED_VALUE_ERROR) failedStop = gate;
+  } finally {
+    checkingStop = undefined;
+  }
+  if (pendingStop !== route) return;
+  if (gate.status === COMPUTED_STATUS_LIVE && gate.version === version) {
+    pendingStop = undefined;
+    return;
+  }
+  resumePropagation();
+}
 
 // Normally index only small caches. If edits repeatedly discard a
 // warmup spanning many writes, try a complete index from the start
@@ -1150,6 +1291,7 @@ let cachedLists: WeakSet<Observers> | undefined | null;
 
 // Callers exclude a missing table before entering this invalidation path.
 function forgetTraversals(list: Observers | undefined): void {
+  if (pendingStop) resumePropagation();
   if (cachedLists && (!list || !cachedLists.has(list))) return;
   // An undefined index means there are only counters, no routes
   // or failed builds. Only count additions to empty lists: edits to
@@ -1206,7 +1348,12 @@ function buildTraversal(first: Observers): Traversal | undefined {
   } else {
     cachedLists = null;
   }
-  return { nodes, effects, linear: linear && effects.length === 1 };
+  return {
+    nodes,
+    effects,
+    linear: linear && effects.length === 1,
+    cut: chooseCut(first, nodes, effects),
+  };
 }
 
 function replayTraversal(source: AtomNode): boolean {
@@ -1239,6 +1386,7 @@ function replayTraversal(source: AtomNode): boolean {
   }
 
   const { nodes, effects } = route;
+  if (route.cut >= 0 && beginStop(route)) return true;
   // In a chain a stale node has already invalidated the remaining path.
   if (route.linear) {
     for (let i = 0; i < nodes.length; i++) {
@@ -1832,6 +1980,10 @@ function preserveFailedPath(node: ComputedNode<any>): boolean {
 // Keep the computation in the getter. A separate evaluator would take
 // an extra stack frame at each level of a deep chain.
 function getComputedValue<T>(this: ComputedNode<T>): T {
+  if (checkingStop && this.status === COMPUTED_STATUS_LIVE)
+    checkStopCycle(checkingStop, this);
+  if (pendingStop && (!checkingStop || this.status !== COMPUTED_STATUS_STALE))
+    resumePropagation();
   const node = this;
   const reader = RUNTIME.activeObserver;
   if (node.status === COMPUTED_STATUS_LIVE) {
@@ -1849,6 +2001,7 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         return node.value;
       }
     } else if (node.status === COMPUTED_STATUS_COMPUTING) {
+      if (reader?.type === NODE_TYPE_COMPUTED) excludeStop(reader);
       throw new Error('Detected cycle in computations');
     } else if (
       node.checkedAt < lastDestruction &&
@@ -1941,10 +2094,14 @@ function commitComputedValue<T>(node: ComputedNode<T>, value: T): void {
     node.value = value;
     node.valueState = COMPUTED_VALUE_SET;
     node.version = nextSafeInteger(node.version);
+    if (!scalar(value)) excludeStop(node);
+  } else if (node.stopHint === undefined && node.observerRefs?.live) {
+    node.stopHint = true;
   }
 }
 
 function failComputedValue(node: ComputedNode<any>, error: unknown): void {
+  excludeStop(node);
   node.status = COMPUTED_STATUS_STABLE;
   node.inputMask = -1;
   node.value = error;
@@ -1958,6 +2115,10 @@ function retryFailed<T>(
   node: ComputedNode<T>,
   reader: ObserverNode | undefined,
 ): T {
+  if (failedStop === node) {
+    failedStop = undefined;
+    return finishComputedRead(node, reader);
+  }
   if (preserveFailedPath(node)) throw node.value;
   const retry =
     node.checkedAt === RUNTIME.epoch ||
@@ -2008,6 +2169,7 @@ function finishComputedRead<T>(
   }
 
   if (node.valueState === COMPUTED_VALUE_ERROR) {
+    if (observer?.type === NODE_TYPE_COMPUTED) excludeStop(observer);
     throw node.value;
   }
 
@@ -2230,6 +2392,7 @@ export function runEffect<T>(node: EffectNode<T>): void {
   // An effect always reads the same single source (including combineAtoms).
   // Only the first read has to discover the edge.
   const ref = RUNTIME.activeObserver === undefined ? node.source : undefined;
+  if (pendingStop) resolveStop(node);
   try {
     if (ref) {
       sourceValue = node.sourceAtom();
@@ -2240,6 +2403,7 @@ export function runEffect<T>(node: EffectNode<T>): void {
     isResultError = true;
     resultError = error;
   }
+  if (failedStop) failedStop = undefined;
   if (node.isDestroyed) return;
 
   try {
