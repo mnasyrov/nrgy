@@ -14,6 +14,97 @@ import {
 
 describe('stopping a warmed path at a stable result', () => {
   it.each([
+    true,
+    false,
+  ])('delivers changes after a run of hits and a nested write (sync %s)', (sync) => {
+    const x = atom(0);
+    const gate = compute(() => x() & 1);
+    let calls = 0;
+    const leaves = Array.from({ length: 4 }, (_, i) =>
+      compute(() => {
+        calls++;
+        return gate() + 10 * i;
+      }),
+    );
+    const seen: number[][] = [[], [], [], []];
+    const subs = leaves.map((leaf, i) =>
+      (sync ? syncEffect : effect)(leaf, (value) => {
+        seen[i].push(value);
+        if (i === 0 && value === 1 && x() === 131) x.set(132);
+      }),
+    );
+    runEffects();
+    for (let i = 1; i <= 64; i++) {
+      x.set(2 * i);
+      runEffects();
+    }
+    calls = 0;
+    x.set(130);
+    runEffects();
+    expect(calls).toBe(0);
+    x.set(131);
+    runEffects();
+    expect(seen).toEqual([[0, 1, 0], [10], [20], [30]]);
+    x.set(133);
+    runEffects();
+    expect(seen).toEqual([
+      [0, 1, 0, 1],
+      [10, 11],
+      [20, 21],
+      [30, 31],
+    ]);
+    for (const s of subs) s.destroy();
+    x.destroy();
+  });
+
+  it.each([
+    true,
+    false,
+  ])('evaluates the first mixed reader once, including gate-first (sync %s)', (sync) => {
+    const x = atom(0),
+      y = atom(0);
+    const gate = compute(() => x() & 1);
+    let ordinary = 0,
+      mixed = 0;
+    const first = compute(() => {
+      mixed++;
+      return gate() + y();
+    });
+    const second = compute(() => {
+      ordinary++;
+      return gate() + 100;
+    });
+    const listen = sync ? syncEffect : effect;
+    const seen: number[] = [];
+    const a = listen(first, (v) => seen.push(v));
+    const b = listen(second, (v) => seen.push(v));
+    runEffects();
+    for (let i = 1; i <= 64; i++) {
+      x.set(2 * i);
+      runEffects();
+    }
+    ordinary = mixed = 0;
+    batch(() => {
+      x.set(130);
+      y.set(10);
+      expect([ordinary, mixed]).toEqual([0, 0]);
+    });
+    runEffects();
+    expect([ordinary, mixed]).toEqual([0, 1]);
+    expect(seen).toEqual([0, 100, 10]);
+    batch(() => {
+      x.set(131);
+      y.set(20);
+    });
+    runEffects();
+    expect(seen).toEqual([0, 100, 10, 21, 101]);
+    a.destroy();
+    b.destroy();
+    x.destroy();
+    y.destroy();
+  });
+
+  it.each([
     1, 8,
   ])('leaves %i downstream caches alone until a different result', (width) => {
     const x = atom(0);

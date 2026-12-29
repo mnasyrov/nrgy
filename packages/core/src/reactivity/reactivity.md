@@ -602,3 +602,17 @@ route remained valid. The active reader detects real cycles as usual.
 
 Both read paths count only a live checkpoint whose version changed. A reader
 that drops the checkpoint interrupts the sequence without counting a miss.
+
+### Hit experiment
+
+Claim clean effects before suspending a traversal, rolling back the prefix
+if a sibling is already pending. Mark the prefix and descendants HELD
+directly, preserving the revision updates on the prefix and mixed readers.
+A mixed first reader always evaluates its inputs in its own order. An
+ordinary first reader can return its restored value directly on equality.
+
+On a plain synchronous path outside a batch, the first delivery may resolve
+the stop immediately. Skip scheduling a remaining sibling only while its
+source is live and its current version was already delivered. A pending
+first delivery, a write, an interruption or a miss keeps normal scheduling.
+Queued effects are never removed.

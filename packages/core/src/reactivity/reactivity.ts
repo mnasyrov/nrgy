@@ -1309,19 +1309,73 @@ function beginStop(route: Traversal): boolean {
     RUNTIME.hasOuterComputation
   )
     return false;
-  for (const effect of effects)
-    if (effect.dirty || effect.isDestroyed) return false;
-  for (let i = 0; i <= cut; i++) invalidate(nodes[i], RUNTIME.epoch);
-  if (route.eager)
-    for (const node of route.eager) invalidate(node, RUNTIME.epoch);
-  for (const node of nodes) node.status = COMPUTED_STATUS_HELD;
-  pendingStop = route;
-  if (effects.length === 1) notifyEffect(effects[0]);
-  else {
-    for (const effect of effects) effect.dirty = true;
-    deliverMarked(effects);
+  // Claim only clean effects. A previously queued sibling retains its place.
+  for (let i = 0; i < effects.length; i++) {
+    const effect = effects[i];
+    if (effect.dirty || effect.isDestroyed) {
+      while (i > 0) effects[--i].dirty = false;
+      return false;
+    }
+    effect.dirty = true;
   }
+  // The prefix and mixed leaves must refresh their revisions. Move
+  // directly to HELD without an intermediate write of STALE.
+  for (let i = 0; i <= cut; i++) {
+    const node = nodes[i];
+    if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+    node.status = COMPUTED_STATUS_HELD;
+  }
+  for (let i = cut + 1; i < nodes.length; i++)
+    nodes[i].status = COMPUTED_STATUS_HELD;
+  if (route.eager) {
+    for (const node of route.eager)
+      if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+  }
+  pendingStop = route;
+  if (effects.length === 1) scheduleEffect(effects[0]);
+  else if (
+    !route.eager &&
+    !RUNTIME.batchLock &&
+    effects[0].scheduler === RUNTIME.syncScheduler
+  )
+    deliverStop(route);
+  else deliverMarked(effects);
   return true;
+}
+
+// Only an immediate first read on an unmixed route can make the
+// remaining deliveries redundant. Never remove anything from a queue.
+function deliverStop(route: Traversal): void {
+  const effects = route.effects;
+  const first = effects[0];
+  const epoch = RUNTIME.epoch;
+  let i = 0;
+  try {
+    scheduleEffect(first);
+    i = 1;
+    if (
+      !first.dirty &&
+      !pendingStop &&
+      !route.misses &&
+      RUNTIME.epoch === epoch
+    ) {
+      for (; i < effects.length; i++) {
+        const effect = effects[i];
+        const source = effect.source;
+        if (
+          !source ||
+          'state' in source ||
+          source.status !== COMPUTED_STATUS_LIVE ||
+          effect.lastValueVersion !== source.version
+        )
+          break;
+        effect.dirty = false;
+      }
+    }
+    for (; i < effects.length; i++) scheduleEffect(effects[i]);
+  } catch (error) {
+    finishNotifications(effects, i + 1, error);
+  }
 }
 
 // The scheduler clears dirty immediately before reading the source.
@@ -1337,13 +1391,12 @@ function readHeld<T>(node: ComputedNode<T>): T {
     !RUNTIME.activeObserver &&
     !RUNTIME.hasOuterComputation
   ) {
-    if (
-      route.eager &&
-      node.dependencies.length > 1 &&
-      node.dependencies[0].source !== route.nodes[route.cut]
-    )
+    // Every mixed first reader must run anyway, in its own input order.
+    if (route.eager && node.dependencies.length > 1)
       return readMixedFirst(node, route);
-    resolveStop(effect);
+    // A confirmed plain hit has already restored this LIVE scalar.
+    if (resolveStop(route) && node.status === COMPUTED_STATUS_LIVE)
+      return node.value;
     try {
       return (getComputedValue<T>).call(node);
     } finally {
@@ -1397,16 +1450,8 @@ function resumePropagation(): void {
   }
 }
 
-function resolveStop(effect: EffectNode<any>): void {
-  const route = pendingStop!;
-  if (
-    effect !== route.effects[0] ||
-    RUNTIME.activeObserver ||
-    RUNTIME.hasOuterComputation
-  ) {
-    resumePropagation();
-    return;
-  }
+// readHeld has already checked the active observer and first effect.
+function resolveStop(route: Traversal): boolean {
   for (let i = 0; i <= route.cut; i++)
     route.nodes[i].status = COMPUTED_STATUS_STALE;
   const gate = route.nodes[route.cut];
@@ -1421,7 +1466,7 @@ function resolveStop(effect: EffectNode<any>): void {
   } finally {
     checkingStop = undefined;
   }
-  if (pendingStop !== route) return;
+  if (pendingStop !== route) return false;
   if (gate.status === COMPUTED_STATUS_LIVE && gate.version === version) {
     pendingStop = undefined;
     route.misses = 0;
@@ -1429,10 +1474,11 @@ function resolveStop(effect: EffectNode<any>): void {
       route.nodes[i].status = COMPUTED_STATUS_LIVE;
     if (route.eager)
       for (const node of route.eager) node.status = COMPUTED_STATUS_STALE;
-    return;
+    return true;
   }
   if (gate.status === COMPUTED_STATUS_LIVE) recordMiss(route);
   else resumePropagation();
+  return false;
 }
 
 function recordMiss(route: Traversal): void {
