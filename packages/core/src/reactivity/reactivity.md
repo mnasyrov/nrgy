@@ -575,3 +575,11 @@ If adding a new input resumes a suspended traversal, all intermediate
 callers remain on the logical stack until the checkpoint returns. Check
 that stack on stale reads after resumption. A mixed reader reached from
 the checkpoint must retain its cycle guard during a branch switch.
+
+### A mixed reader that changes its branch
+
+If the first reader read an atom before the checkpoint, let it select
+its branch at delivery. A changed atom can remove the dependency on the
+checkpoint. Keep siblings suspended during the read. Reuse their caches
+only if the checkpoint actually ran, its version stayed the same and the
+route remained valid. The active reader detects real cycles as usual.

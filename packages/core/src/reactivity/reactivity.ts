@@ -1330,6 +1330,12 @@ function readHeld<T>(node: ComputedNode<T>): T {
     !RUNTIME.activeObserver &&
     !RUNTIME.hasOuterComputation
   ) {
+    if (
+      route.eager &&
+      node.dependencies.length > 1 &&
+      node.dependencies[0].source !== route.nodes[route.cut]
+    )
+      return readMixedFirst(node, route);
     resolveStop(effect);
     try {
       return (getComputedValue<T>).call(node);
@@ -1339,6 +1345,35 @@ function readHeld<T>(node: ComputedNode<T>): T {
   }
   if (pendingStop) resumePropagation();
   return (getComputedValue<T>).call(node);
+}
+
+// An earlier input can make this reader drop the checkpoint in a batch.
+// Let the actual reader choose the branch. Its normal COMPUTING status
+// protects real cycles. Keep siblings suspended until the result is known.
+function readMixedFirst<T>(node: ComputedNode<T>, route: Traversal): T {
+  const gate = route.nodes[route.cut];
+  const version = gate.version;
+  for (let i = 0; i <= route.cut; i++)
+    route.nodes[i].status = COMPUTED_STATUS_STALE;
+  node.status = COMPUTED_STATUS_STALE;
+  try {
+    return (getComputedValue<T>).call(node);
+  } finally {
+    if (pendingStop === route) {
+      if (gate.status === COMPUTED_STATUS_LIVE && gate.version === version) {
+        pendingStop = undefined;
+        for (let i = route.cut + 1; i < route.nodes.length; i++) {
+          const other = route.nodes[i];
+          if (other.status === COMPUTED_STATUS_HELD)
+            other.status = COMPUTED_STATUS_LIVE;
+        }
+        for (const other of route.eager!)
+          if (other !== node) other.status = COMPUTED_STATUS_STALE;
+      } else {
+        resumePropagation();
+      }
+    }
+  }
 }
 
 function resumePropagation(): void {

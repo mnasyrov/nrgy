@@ -449,4 +449,46 @@ describe('stopping a warmed path at a stable result', () => {
     y.destroy();
     z.destroy();
   });
+
+  it.each([
+    true,
+    false,
+  ])('lets a mixed reader drop the gate before testing a cycle (sync %s)', (sync) => {
+    const x = atom(0);
+    const y = atom(0);
+    const gate = compute((): number => {
+      const n = x();
+      if (n !== 129) return n & 1;
+      try {
+        return mixed();
+      } catch {
+        return -1;
+      }
+    });
+    const mixed = compute((): number => (y() ? 1 : gate()));
+    const plain = compute(() => gate() + 100);
+    const seen: number[] = [];
+    const watch = sync ? syncEffect : effect;
+    const a = watch(mixed, () => {});
+    const b = watch(plain, (value) => {
+      seen.push(value);
+    });
+    runEffects();
+    for (let i = 1; i <= 64; i++) {
+      x.set(i * 2);
+      runEffects();
+    }
+    batch(() => {
+      x.set(129);
+      y.set(1);
+    });
+    runEffects();
+    expect(seen).toEqual([100, 101]);
+    expect(mixed()).toBe(1);
+    expect(plain()).toBe(101);
+    a.destroy();
+    b.destroy();
+    x.destroy();
+    y.destroy();
+  });
 });
