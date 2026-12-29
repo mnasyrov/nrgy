@@ -54,6 +54,35 @@ counter.destroy();
 If you tested 2.1.0-rc.0, replace `count.get()` with `count()`.
 Pass `count` directly when a callback needs to read the value.
 
+### Choosing between independent subscribers
+
+In 2.1 a branch that stops reading an input and later reads it again can
+reconnect behind branches that kept reading it. For example, if a dialog
+and its nested popup both handle Escape, the last handler registered
+may belong to the dialog. Choose the active popup first using the widget
+hierarchy. Callback order does not express that priority, even outside
+`batch`.
+
+### Reading during teardown
+
+In RC1 the final call to `doubled()` below could still return `2`. Starting
+with RC2 it reflects the write inside `onDestroy()`. Reading the value later
+does not restore subscriptions removed by the destruction.
+
+```ts
+import { atom, compute, type SourceAtom } from '@nrgyjs/core';
+
+const source: SourceAtom<number> = atom(1, {
+  onDestroy() {
+    doubled(); // 2
+    source.set(3);
+  },
+});
+const doubled = compute(() => source() * 2);
+source.destroy();
+console.log(source(), doubled()); // 3 6
+```
+
 ## Migrating from the monolithic nrgy package
 
 This page explains how to migrate from the legacy `nrgy` package line, such as

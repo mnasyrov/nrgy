@@ -860,10 +860,20 @@ function destroyObserverRefs(
       if (node.status !== COMPUTED_STATUS_STALE) {
         resetComputed(node);
         takeObservers(node, pending);
-      } else if (ref.revision?.cleared) {
-        // An independent input can be destroyed while a write is queued.
-        // Reset this cache but do not cancel pending deliveries.
-        clearComputedCache(node);
+      } else {
+        // A queued write keeps its delivery and its original equality test.
+        if (ref.revision?.cleared) clearComputedCache(node);
+        // takeObservers detached the input, but this pending parent can
+        // reuse its slot on the next read. Restore a surviving computed
+        // edge only if a previous callback has not replaced it.
+        if (
+          'dependencies' in ref.source &&
+          node.observerRefs?.live &&
+          ref.index < 0 &&
+          node.dependencies[ref.slot!] === ref
+        ) {
+          connect(ref);
+        }
       }
     } else {
       node.source = undefined;
@@ -1042,11 +1052,17 @@ function canWriteAtom(node: AtomNode): boolean {
 }
 
 function applyAtomValue<T>(storage: AtomStorage<T>, newValue: T): void {
-  const equal = storage.equal ?? defaultEquals;
-  if (!equal(storage.value, newValue)) {
-    storage.value = newValue;
-    commitAtomValue(storage.node);
-  }
+  const equal = storage.equal;
+  if (equal) {
+    // Like an updater, a user comparator can destroy its own source.
+    if (
+      equal(storage.value, newValue) ||
+      storage.node.state === ATOM_STATE_DESTROYED
+    )
+      return;
+  } else if (defaultEquals(storage.value, newValue)) return;
+  storage.value = newValue;
+  commitAtomValue(storage.node);
 }
 
 function setAtomValue<T>(storage: AtomStorage<T>, newValue: T): void {

@@ -231,6 +231,51 @@ describe('WritableAtom', () => {
       expect(read).toHaveBeenCalledTimes(2);
     });
 
+    it('keeps a pending parent connected through a reset input', () => {
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          expect(parent()).toBe(2);
+          source.set(3);
+        },
+      });
+      const live = atom(0);
+      const sum = compute(() => live() + source());
+      const parent = compute(sum);
+      const log: number[] = [];
+      const subscription = syncEffect(parent, (value) => {
+        log.push(value);
+      });
+
+      batch(() => {
+        live.set(1);
+        expect(sum()).toBe(2);
+        source.destroy();
+        expect(log).toEqual([1]);
+      });
+
+      expect([source(), sum(), parent()]).toEqual([3, 4, 4]);
+      expect(log).toEqual([1, 4]);
+      live.set(2);
+      expect(log).toEqual([1, 4, 5]);
+      subscription.destroy();
+      expect(getAtomNode(source).observerRefs).toBeUndefined();
+    });
+
+    it('ignores a pending write if the comparator destroyed its source', () => {
+      const source: SourceAtom<number> = atom(1, {
+        equal() {
+          source.destroy();
+          return false;
+        },
+        onDestroy() {
+          expect(parent()).toBe(1);
+        },
+      });
+      const parent = compute(source);
+      source.set(3);
+      expect([source(), parent()]).toEqual([1, 1]);
+    });
+
     it('tracks reads between writes and preserves lazy parents across a batch', () => {
       const source: SourceAtom<{ n: number }> = atom(
         { n: 1 },

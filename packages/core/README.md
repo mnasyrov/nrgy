@@ -113,6 +113,11 @@ Keep `compute` expressions pure. When an intermediate result stays equal,
 the runtime may reuse cached downstream values without running their
 expressions again. Reads inside a batch still see the latest writes.
 
+An atom's `onDestroy()` callback can still set its final value. If the
+callback reads a computation and then changes the atom, the next read
+of that computation takes the change into account. After `destroy()`
+returns, the atom ignores further writes.
+
 ## Named updates
 
 Use `withUpdates(source, actions)` or `source.withUpdates(actions)`. Both return

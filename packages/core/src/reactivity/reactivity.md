@@ -338,6 +338,13 @@ another clears the computation's own cache. Its readers still see the
 first event, an ordinary write, regardless of subsequent read order.
 Ordinary writes need no change log or list of detached readers.
 
+If a batch has a pending delivery and an intermediate computation resets,
+its observed parent can still reuse the same input slot. The runtime
+reconnects that slot when it still belongs to the parent. This lets the
+final write and later changes to other live inputs reach the parent.
+The dying atom itself stays disconnected. If a custom equality function
+finishes destroying its own atom, the interrupted write is discarded.
+
 Every reset in a teardown cascade advances the runtime epoch before
 callbacks run. A detached parent read by an earlier callback must see a
 later reset, including when a new subscription is created during teardown.
