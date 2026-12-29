@@ -356,4 +356,33 @@ describe('stopping a warmed path at a stable result', () => {
       y.destroy();
     }
   });
+  it.each([false, true])('rediscovers late equal results (sync %s)', (sync) => {
+    const x = atom(0);
+    const p = compute(() => x() & 1);
+    let calls = 0;
+    const leaf = compute(() => {
+      calls++;
+      return p() + 2;
+    });
+    const seen: number[] = [];
+    const sub = (sync ? syncEffect : effect)(leaf, (n) => seen.push(n));
+    runEffects();
+    for (let i = 1; i <= 128; i++) {
+      x.set(i);
+      runEffects();
+    }
+    expect(seen.length).toBe(129);
+    calls = 0;
+    for (let i = 1; i <= 96; i++) {
+      x.set(128 + i * 2);
+      runEffects();
+    }
+    expect(calls).toBeLessThanOrEqual(37);
+    expect(seen.length).toBe(129);
+    x.set(321);
+    runEffects();
+    expect(seen[seen.length - 1]).toBe(3);
+    sub.destroy();
+    x.destroy();
+  });
 });

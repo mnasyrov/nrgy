@@ -560,3 +560,11 @@ The first reader remains on the logical evaluation stack until the
 checkpoint returns. Adding a dependency or catching a cycle may already
 have cleared HELD. Reading that caller again must still report the cycle
 so the next valid update can recover.
+
+## Combo experiment for 2.1
+
+Combine Read2 with Retry. A temporary HELD state protects pending values.
+After four unsuccessful observations an eligible traversal drops its probe
+and waits 32 replays before sampling again. The negative cut counter is
+local to the traversal. No additional per-node storage is required. A
+shape change or a failed validation still falls back to normal propagation.

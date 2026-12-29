@@ -1140,7 +1140,9 @@ function notifyMixedPair(
 // Bound the total across overlapping routes, including wide graphs.
 const TRAVERSAL_LIMIT = 32768;
 const WARMUP_WRITES = 8;
+const RESAMPLE_INTERVAL = 32;
 type Traversal = {
+  // Nonnegative checkpoint, -1 inactive, below -1 counts down to resampling.
   cut: number;
   probe: { versions: number[]; remaining: number } | undefined;
   verify: boolean;
@@ -1275,7 +1277,11 @@ function observePrefix(route: Traversal): void {
     }
     versions[i] = node.version;
   }
-  if (--probe.remaining === 0) route.probe = undefined;
+  if (--probe.remaining === 0) {
+    route.probe = undefined;
+    // Reuse the inactive cut slot. No retained samples between windows.
+    route.cut = -1 - RESAMPLE_INTERVAL;
+  }
 }
 
 // Mark the prefix and mixed leaves. Other descendants keep live caches.
@@ -1492,6 +1498,8 @@ function replayTraversal(source: AtomNode): boolean {
 
   const { nodes, effects } = route;
   if (cached && route.probe) observePrefix(route);
+  else if (route.cut < -1 && ++route.cut === -1)
+    route.probe = samplePrefix(source.observerRefs!, nodes, effects);
   if (route.cut >= 0) {
     if (beginStop(route)) return true;
     route.verify = true;
