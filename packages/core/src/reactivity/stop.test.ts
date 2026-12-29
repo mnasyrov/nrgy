@@ -191,4 +191,75 @@ describe('stopping a warmed path at a stable result', () => {
     subs.forEach((h) => h.destroy());
     x.destroy();
   });
+
+  it('rechecks object output after a scalar checkpoint changes', () => {
+    const x = atom(0);
+    const parity = compute(() => x() & 1);
+    const leaf = compute(() => (parity() ? { n: 1 } : 0));
+    let actions = 0;
+    const sub = syncEffect(leaf, () => {
+      actions++;
+    });
+    for (let i = 1; i <= 64; i++) x.set(i * 2);
+    expect('stopHint' in getAtomNode(parity)).toBe(false);
+    x.set(129);
+    x.set(131);
+    expect(actions).toBe(3);
+    sub.destroy();
+    x.destroy();
+  });
+  it.each([
+    true,
+    false,
+  ])('preserves both inputs when a mixed reader is first = %s', (first) => {
+    const x = atom(0),
+      y = atom(0);
+    const parity = compute(() => x() & 1);
+    let calls = 0;
+    const plain = compute(() => {
+      calls++;
+      return parity() + 5;
+    });
+    const mixed = compute(() => y() + parity());
+    const seen: number[] = [];
+    const watch = () => syncEffect(mixed, (n) => seen.push(n));
+    const read = () => syncEffect(plain, () => {});
+    const subs = first ? [watch(), read()] : [read(), watch()];
+    for (let i = 1; i <= 64; i++) x.set(i * 2);
+    calls = 0;
+    for (let i = 1; i <= 16; i++)
+      batch(() => {
+        x.set(128 + 2 * i);
+        y.set(i);
+      });
+    expect(calls).toBe(0);
+    expect(seen).toEqual(Array.from({ length: 17 }, (_, i) => i));
+    x.set(161);
+    expect(plain()).toBe(6);
+    expect(mixed()).toBe(17);
+    subs.forEach((sub) => sub.destroy());
+    x.destroy();
+    y.destroy();
+  });
+  it('preserves the first mixed reader after a cycle in the checkpoint', () => {
+    const x = atom(0),
+      y = atom(10);
+    const p = compute((): number => (x() === 129 ? mixed() : x() & 1));
+    const mixed = compute((): number => y() + p());
+    const leaf = compute(() => p() + 20);
+    const log: number[] = [];
+    const opts = { onError: () => log.push(-1) };
+    const subs = [mixed, leaf].map((f) =>
+      syncEffect(f, (n) => log.push(n), opts),
+    );
+    for (let i = 1; i <= 64; i++) x.set(i * 2);
+    log.length = 0;
+    x.set(129);
+    expect(log).toEqual([-1, -1]);
+    x.set(131);
+    expect(log).toEqual([-1, -1, 11, 21]);
+    subs.forEach((sub) => sub.destroy());
+    x.destroy();
+    y.destroy();
+  });
 });

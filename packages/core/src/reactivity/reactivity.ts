@@ -127,8 +127,6 @@ export const COMPUTED_VALUE_ERROR = 2;
 export type ComputedNode<T> = BaseSourceNode & {
   type: typeof NODE_TYPE_COMPUTED;
   computation: Computation<T>;
-  // True after a scalar hit, false after an opaque read or unsafe result.
-  stopHint?: boolean;
   dependencies: ObserverRef[];
   reads: number;
   bySource: Map<Source, ObserverRef> | undefined;
@@ -1033,11 +1031,6 @@ function updateAtomValue<T>(
 }
 
 function commitAtomValue(node: AtomNode): void {
-  if (
-    pendingStop &&
-    (checkingStop || pendingStop.nodes[0].dependencies[0].source !== node)
-  )
-    resumePropagation();
   node.version = nextSafeInteger(node.version);
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
   RUNTIME.recentMasks[RUNTIME.epoch & 31] = node.inputMask;
@@ -1145,6 +1138,10 @@ const TRAVERSAL_LIMIT = 32768;
 const WARMUP_WRITES = 8;
 type Traversal = {
   cut: number;
+  probe: { versions: number[]; remaining: number } | undefined;
+  verify: boolean;
+  eager: ComputedNode<any>[] | undefined;
+
   linear: boolean;
   nodes: ComputedNode<any>[];
   effects: EffectNode<any>[];
@@ -1153,7 +1150,7 @@ let traversals: WeakMap<AtomNode, Traversal | number> | undefined;
 let availableSlots = 0;
 let nextTraversalEpoch = 0;
 
-// One suspended traversal. A competing read/write or graph edit restores
+// One suspended traversal. An explicit read or graph edit restores
 // ordinary invalidation before observing any value. No additional worklist.
 let pendingStop: Traversal | undefined;
 let checkingStop: Traversal | undefined;
@@ -1173,9 +1170,13 @@ function checkStopCycle(route: Traversal, node: ComputedNode<any>): void {
 }
 let failedStop: ComputedNode<any> | undefined;
 
+// Opaque reads are uncommon. Remember these nodes weakly without
+// changing the allocation or shape of ordinary computations.
+let opaque: WeakSet<ComputedNode<any>> | undefined;
+
 function excludeStop(node: ComputedNode<any>): void {
-  if (node.stopHint === false) return;
-  node.stopHint = false;
+  if (opaque?.has(node)) return;
+  (opaque ??= new WeakSet()).add(node);
   if (traversals && node.observerRefs?.live)
     forgetTraversals(node.observerRefs);
 }
@@ -1186,46 +1187,105 @@ function scalar(value: unknown): boolean {
   );
 }
 
-// All paths to observers must cross the same gate. Below it, a unary
-// tree has no independent source that could invalidate a sibling.
-function chooseCut(
+// Take a bounded sample only when UtilPos builds a reusable traversal.
+// Node versions are relative to their own prior values, never to a parent.
+function samplePrefix(
   first: Observers,
   nodes: ComputedNode<any>[],
   effects: EffectNode<any>[],
-): number {
-  if (nodes.length < 2 || first.live !== 1 || !effects.length) return -1;
-  let cut = -1;
+): Traversal['probe'] {
+  if (nodes.length < 2 || first.live !== 1 || !effects.length) return;
+  const scheduler = effects[0].scheduler;
+  for (const effect of effects) if (effect.scheduler !== scheduler) return;
+  const versions: number[] = [];
+  for (let i = 0; i < 32 && i < nodes.length - 1; i++) {
+    const node = nodes[i];
+    const list = node.observerRefs!;
+    if (list.effects || !list.live || node.reads !== 1 || node.equal) break;
+    versions.push(node.version);
+    if (list.live !== 1) break;
+  }
+  return versions.length ? { versions, remaining: 4 } : undefined;
+}
+
+// A miss can change the output type, reveal a new dependency or replace
+// an entire branch. Check the shape again before the next attempted skip.
+function eligible(route: Traversal, cut: number): boolean {
+  const { nodes } = route;
+  route.eager = undefined;
+  const gate = nodes[cut];
+
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     if (
       node.status !== COMPUTED_STATUS_LIVE ||
       node.valueState !== COMPUTED_VALUE_SET ||
-      node.reads !== 1 ||
-      node.dependencies.length !== 1 ||
-      node.dependencies[0].retired ||
       node.equal ||
-      node.stopHint === false ||
+      opaque?.has(node) ||
       node.inputMask === -1 ||
       !scalar(node.value)
     )
-      return -1;
-    if (cut < 0) {
+      return false;
+    if (i > cut && node.reads > 1) {
+      // A terminal reader of the checkpoint plus external atoms must run
+      // even on equality. It cannot have any computed descendants.
       const list = node.observerRefs!;
-      if (i >= 32 || list.effects) return -1;
-      if (node.stopHint) cut = i;
-      else if (list.live !== 1) return -1;
+      if (list.live !== list.effects || node.reads !== node.dependencies.length)
+        return false;
+      let usesGate = false;
+      for (const ref of node.dependencies) {
+        if (ref.retired) return false;
+        if (ref.source === gate) usesGate = true;
+        else if (!('state' in ref.source)) return false;
+      }
+      if (!usesGate) return false;
+      (route.eager ??= []).push(node);
+      continue;
     }
+
+    if (
+      node.reads !== 1 ||
+      node.dependencies.length !== 1 ||
+      node.dependencies[0].retired
+    )
+      return false;
   }
-  if (cut < 0) return -1;
-  const scheduler = effects[0].scheduler;
-  for (const effect of effects) if (effect.scheduler !== scheduler) return -1;
-  return cut;
+  if (route.eager?.length === nodes.length - cut - 1) return false;
+
+  return true;
 }
 
-// Record only the prefix, leaving all downstream cache markers untouched.
+function observePrefix(route: Traversal): void {
+  const probe = route.probe!;
+  const { versions } = probe;
+  for (let i = 0; i < versions.length; i++) {
+    const node = route.nodes[i];
+    if (node.status !== COMPUTED_STATUS_LIVE) {
+      route.probe = undefined;
+      return;
+    }
+    if (versions[i] === node.version) {
+      route.probe = undefined;
+      if (eligible(route, i)) route.cut = i;
+      return;
+    }
+    versions[i] = node.version;
+  }
+  if (--probe.remaining === 0) route.probe = undefined;
+}
+
+// Mark the prefix and mixed leaves. Other descendants keep live caches.
 // Going through the normal scheduler preserves batch, cancellation and FIFO.
 function beginStop(route: Traversal): boolean {
   const { nodes, effects, cut } = route;
+  if (pendingStop) return false;
+  if (route.verify) {
+    route.verify = false;
+    if (!eligible(route, cut)) {
+      route.cut = -1;
+      return false;
+    }
+  }
   if (
     nodes[0].status !== COMPUTED_STATUS_LIVE ||
     RUNTIME.activeObserver ||
@@ -1235,6 +1295,8 @@ function beginStop(route: Traversal): boolean {
   for (const effect of effects)
     if (effect.dirty || effect.isDestroyed) return false;
   for (let i = 0; i <= cut; i++) invalidate(nodes[i], RUNTIME.epoch);
+  if (route.eager)
+    for (const node of route.eager) invalidate(node, RUNTIME.epoch);
   pendingStop = route;
   if (effects.length === 1) notifyEffect(effects[0]);
   else {
@@ -1244,9 +1306,21 @@ function beginStop(route: Traversal): boolean {
   return true;
 }
 
+function handleStopRead(node: ComputedNode<any>): void {
+  if (
+    checkingStop &&
+    (node.status === COMPUTED_STATUS_LIVE ||
+      node === checkingStop.effects[0].source)
+  )
+    checkStopCycle(checkingStop, node);
+  if (pendingStop && (!checkingStop || node.status !== COMPUTED_STATUS_STALE))
+    resumePropagation();
+}
+
 function resumePropagation(): void {
   const route = pendingStop!;
   pendingStop = undefined;
+  route.verify = true;
   for (let i = route.cut + 1; i < route.nodes.length; i++)
     invalidate(route.nodes[i], RUNTIME.epoch);
 }
@@ -1352,7 +1426,10 @@ function buildTraversal(first: Observers): Traversal | undefined {
     nodes,
     effects,
     linear: linear && effects.length === 1,
-    cut: chooseCut(first, nodes, effects),
+    cut: -1,
+    probe: samplePrefix(first, nodes, effects),
+    verify: false,
+    eager: undefined,
   };
 }
 
@@ -1366,6 +1443,7 @@ function replayTraversal(source: AtomNode): boolean {
     availableSlots = TRAVERSAL_LIMIT;
   }
   let route = traversals.get(source);
+  const cached = typeof route === 'object';
   if (route === undefined || typeof route === 'number') {
     // Count writes per source. A sentinel above the threshold skips
     // further attempts on oversized routes until the graph changes.
@@ -1386,7 +1464,11 @@ function replayTraversal(source: AtomNode): boolean {
   }
 
   const { nodes, effects } = route;
-  if (route.cut >= 0 && beginStop(route)) return true;
+  if (cached && route.probe) observePrefix(route);
+  if (route.cut >= 0) {
+    if (beginStop(route)) return true;
+    route.verify = true;
+  }
   // In a chain a stale node has already invalidated the remaining path.
   if (route.linear) {
     for (let i = 0; i < nodes.length; i++) {
@@ -1980,10 +2062,7 @@ function preserveFailedPath(node: ComputedNode<any>): boolean {
 // Keep the computation in the getter. A separate evaluator would take
 // an extra stack frame at each level of a deep chain.
 function getComputedValue<T>(this: ComputedNode<T>): T {
-  if (checkingStop && this.status === COMPUTED_STATUS_LIVE)
-    checkStopCycle(checkingStop, this);
-  if (pendingStop && (!checkingStop || this.status !== COMPUTED_STATUS_STALE))
-    resumePropagation();
+  if (pendingStop || checkingStop) handleStopRead(this);
   const node = this;
   const reader = RUNTIME.activeObserver;
   if (node.status === COMPUTED_STATUS_LIVE) {
@@ -2094,9 +2173,6 @@ function commitComputedValue<T>(node: ComputedNode<T>, value: T): void {
     node.value = value;
     node.valueState = COMPUTED_VALUE_SET;
     node.version = nextSafeInteger(node.version);
-    if (!scalar(value)) excludeStop(node);
-  } else if (node.stopHint === undefined && node.observerRefs?.live) {
-    node.stopHint = true;
   }
 }
 

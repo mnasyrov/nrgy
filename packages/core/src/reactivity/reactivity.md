@@ -525,17 +525,23 @@ with an earlier 2.x release. The method can still be passed as a callback.
 
 [`withUpdates`](withUpdates.md)
 
-## Stop experiment for 2.1
+## Split experiment for 2.1
 
-On a cached route, a previously stable scalar along a shared prefix can
-serve as a checkpoint. All active computations on the route must have one
-tracked input, scalar results and default equality. Observers must use the
-same scheduler. A write marks only the prefix stale and schedules effects
-normally. The first scheduled read refreshes the checkpoint. An unchanged
-version leaves the downstream computations live. A change, explicit read,
-competing write, error or graph edit resumes ordinary invalidation.
+On a warmed traversal the runtime samples up to 32 computation versions
+along the common prefix. Over the next four replays it looks for the first
+scalar result whose version stayed unchanged. Each version is compared
+only with the previous version of that node. Selection or exhaustion
+releases the temporary array. Computations require no additional field.
+A separate WeakSet excludes opaque reads, errors and cycles.
 
-Only one route may be suspended. The experiment preserves lazy reads and
-batch delivery, including intermediate reads inside a batch. Effect reads
-still run. Untracked inputs, custom equality and object outputs disable
-this shortcut. This branch makes no changes to the published API.
+A write marks only the eligible prefix through the checkpoint stale.
+The first scheduled effect read checks the new version. A hit preserves
+downstream caches. A changed result, intermediate read, topology change
+or error resumes ordinary invalidation. The route shape is checked again
+before the next attempt after a miss. Effects retain their queue and order.
+Only one traversal can be suspended at once. Unobserved computations stay
+lazy. The public API is unchanged.
+
+A terminal reader of the checkpoint and additional plain atoms is always
+invalidated on write, even if siblings can reuse their caches. Such a
+reader must have no computed children. Other nodes must be unary.
