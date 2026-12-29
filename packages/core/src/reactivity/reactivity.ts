@@ -1141,11 +1141,16 @@ function notifyMixedPair(
 const TRAVERSAL_LIMIT = 32768;
 const WARMUP_WRITES = 8;
 const RESAMPLE_INTERVAL = 32;
+const MISS_LIMIT = 8;
+type PrefixSample = { versions: number[]; remaining: number };
 type Traversal = {
   // Nonnegative checkpoint, -1 inactive, below -1 counts down to resampling.
   cut: number;
-  probe: { versions: number[]; remaining: number } | undefined;
-  verify: boolean;
+  // During a pause a chain keeps only the terminal version.
+  probe: PrefixSample | number | undefined;
+  // Every nonzero value requires revalidation. An interrupted attempt
+  // (-1) gives us no evidence about the value, unlike a confirmed miss.
+  misses: number;
   eager: ComputedNode<any>[] | undefined;
 
   linear: boolean;
@@ -1199,7 +1204,7 @@ function samplePrefix(
   first: Observers,
   nodes: ComputedNode<any>[],
   effects: EffectNode<any>[],
-): Traversal['probe'] {
+): PrefixSample | undefined {
   if (nodes.length < 2 || first.live !== 1 || !effects.length) return;
   const scheduler = effects[0].scheduler;
   for (const effect of effects) if (effect.scheduler !== scheduler) return;
@@ -1261,8 +1266,16 @@ function eligible(route: Traversal, cut: number): boolean {
   return true;
 }
 
+function pauseSampling(route: Traversal): void {
+  route.cut = -1 - RESAMPLE_INTERVAL;
+  route.probe = route.linear
+    ? route.nodes[route.nodes.length - 1].version
+    : undefined;
+}
+
 function observePrefix(route: Traversal): void {
-  const probe = route.probe!;
+  const probe = route.probe;
+  if (typeof probe !== 'object') return;
   const { versions } = probe;
   for (let i = 0; i < versions.length; i++) {
     const node = route.nodes[i];
@@ -1272,16 +1285,13 @@ function observePrefix(route: Traversal): void {
     }
     if (versions[i] === node.version) {
       route.probe = undefined;
+      route.misses = 0;
       if (eligible(route, i)) route.cut = i;
       return;
     }
     versions[i] = node.version;
   }
-  if (--probe.remaining === 0) {
-    route.probe = undefined;
-    // Reuse the inactive cut slot. No retained samples between windows.
-    route.cut = -1 - RESAMPLE_INTERVAL;
-  }
+  if (--probe.remaining === 0) pauseSampling(route);
 }
 
 // Mark the prefix and mixed leaves. Other descendants keep live caches.
@@ -1289,12 +1299,9 @@ function observePrefix(route: Traversal): void {
 function beginStop(route: Traversal): boolean {
   const { nodes, effects, cut } = route;
   if (pendingStop) return false;
-  if (route.verify) {
-    route.verify = false;
-    if (!eligible(route, cut)) {
-      route.cut = -1;
-      return false;
-    }
+  if (route.misses && !eligible(route, cut)) {
+    route.cut = -1;
+    return false;
   }
   if (
     nodes[0].status !== COMPUTED_STATUS_LIVE ||
@@ -1362,6 +1369,7 @@ function readMixedFirst<T>(node: ComputedNode<T>, route: Traversal): T {
     if (pendingStop === route) {
       if (gate.status === COMPUTED_STATUS_LIVE && gate.version === version) {
         pendingStop = undefined;
+        route.misses = 0;
         for (let i = route.cut + 1; i < route.nodes.length; i++) {
           const other = route.nodes[i];
           if (other.status === COMPUTED_STATUS_HELD)
@@ -1369,6 +1377,8 @@ function readMixedFirst<T>(node: ComputedNode<T>, route: Traversal): T {
         }
         for (const other of route.eager!)
           if (other !== node) other.status = COMPUTED_STATUS_STALE;
+      } else if (gate.status === COMPUTED_STATUS_LIVE) {
+        recordMiss(route);
       } else {
         resumePropagation();
       }
@@ -1379,7 +1389,7 @@ function readMixedFirst<T>(node: ComputedNode<T>, route: Traversal): T {
 function resumePropagation(): void {
   const route = pendingStop!;
   pendingStop = undefined;
-  route.verify = true;
+  route.misses = -1;
   for (const node of route.nodes) {
     if (node.status !== COMPUTED_STATUS_HELD) continue;
     node.status = COMPUTED_STATUS_STALE;
@@ -1414,13 +1424,27 @@ function resolveStop(effect: EffectNode<any>): void {
   if (pendingStop !== route) return;
   if (gate.status === COMPUTED_STATUS_LIVE && gate.version === version) {
     pendingStop = undefined;
+    route.misses = 0;
     for (let i = route.cut + 1; i < route.nodes.length; i++)
       route.nodes[i].status = COMPUTED_STATUS_LIVE;
     if (route.eager)
       for (const node of route.eager) node.status = COMPUTED_STATUS_STALE;
     return;
   }
+  if (gate.status === COMPUTED_STATUS_LIVE) recordMiss(route);
+  else resumePropagation();
+}
+
+function recordMiss(route: Traversal): void {
+  // An isolated change still lets the next equal result stop immediately.
+  // A run of changes retires this checkpoint until the next sample window.
+  const misses = route.misses > 0 ? route.misses + 1 : 1;
   resumePropagation();
+  route.misses = misses;
+  if (misses === MISS_LIMIT) {
+    pauseSampling(route);
+    route.eager = undefined;
+  }
 }
 
 // Normally index only small caches. If edits repeatedly discard a
@@ -1496,7 +1520,7 @@ function buildTraversal(first: Observers): Traversal | undefined {
     linear: linear && effects.length === 1,
     cut: -1,
     probe: samplePrefix(first, nodes, effects),
-    verify: false,
+    misses: 0,
     eager: undefined,
   };
 }
@@ -1532,12 +1556,21 @@ function replayTraversal(source: AtomNode): boolean {
   }
 
   const { nodes, effects } = route;
-  if (cached && route.probe) observePrefix(route);
-  else if (route.cut < -1 && ++route.cut === -1)
-    route.probe = samplePrefix(source.observerRefs!, nodes, effects);
+  if (route.cut < -1) {
+    if (++route.cut === -1) {
+      // When the chain output kept changing, avoid rebuilding a prefix
+      // sample. This hint only delays sampling, never a computation.
+      if (
+        typeof route.probe === 'number' &&
+        nodes[nodes.length - 1].version - route.probe >= RESAMPLE_INTERVAL
+      )
+        pauseSampling(route);
+      else route.probe = samplePrefix(source.observerRefs!, nodes, effects);
+    }
+  } else if (cached && route.probe) observePrefix(route);
   if (route.cut >= 0) {
     if (beginStop(route)) return true;
-    route.verify = true;
+    route.misses = -1;
   }
   // In a chain a stale node has already invalidated the remaining path.
   if (route.linear) {
@@ -2153,9 +2186,8 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         // A tracked hit still needs to register the input below.
         return node.value;
       }
-    } else if (node.status === COMPUTED_STATUS_HELD) {
-      return readHeld(node);
-    } else if (node.status === COMPUTED_STATUS_COMPUTING) {
+    } else if (node.status !== COMPUTED_STATUS_STALE) {
+      if (node.status === COMPUTED_STATUS_HELD) return readHeld(node);
       if (reader?.type === NODE_TYPE_COMPUTED) excludeStop(reader);
       throw new Error('Detected cycle in computations');
     } else if (

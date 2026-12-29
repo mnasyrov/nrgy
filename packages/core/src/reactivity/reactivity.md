@@ -565,9 +565,25 @@ so the next valid update can recover.
 
 Combine Read2 with Retry. A temporary HELD state protects pending values.
 After four unsuccessful observations an eligible traversal drops its probe
-and waits 32 replays before sampling again. The negative cut counter is
+and waits at least 32 replays before sampling again. The negative cut counter is
 local to the traversal. No additional per-node storage is required. A
 shape change or a failed validation still falls back to normal propagation.
+
+### Changing chains
+
+After eight consecutive changes at a selected checkpoint the traversal
+returns to ordinary invalidation. An equal result resets the count.
+An explicit read or graph edit that interrupts a check also breaks the
+sequence. The existing validation field stores this count. No computation
+or effect gains a field.
+
+At the start of a 32-replay pause a linear traversal saves its final
+computation's version in place of the sample. If that version advances by
+at least 32, the runtime waits another interval without allocating a new
+sample. Otherwise it samples the prefix again, so a different computation
+can become the checkpoint. Branching traversals always sample again after
+the pause. This hint can delay discovering a stable result. Only the
+normal eligibility and version checks can suppress a computation.
 
 ### Cycles across intermediate readers
 
@@ -583,3 +599,6 @@ its branch at delivery. A changed atom can remove the dependency on the
 checkpoint. Keep siblings suspended during the read. Reuse their caches
 only if the checkpoint actually ran, its version stayed the same and the
 route remained valid. The active reader detects real cycles as usual.
+
+Both read paths count only a live checkpoint whose version changed. A reader
+that drops the checkpoint interrupts the sequence without counting a miss.

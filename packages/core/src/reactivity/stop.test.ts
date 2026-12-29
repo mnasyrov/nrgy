@@ -4,6 +4,7 @@ import { runAsUntracked } from '../utils/runAsUntracked';
 import { runEffects } from '../utils/runEffects';
 import {
   atom,
+  COMPUTED_STATUS_STALE,
   type ComputedNode,
   compute,
   effect,
@@ -356,6 +357,123 @@ describe('stopping a warmed path at a stable result', () => {
       y.destroy();
     }
   });
+  it.each([
+    false,
+    true,
+  ])('retires a changing checkpoint and finds a deeper stable result (sync %s)', (sync) => {
+    const x = atom(0);
+    let inputs = 0;
+    let calls = 0;
+    const first = compute(() => {
+      inputs++;
+      return x() & 3;
+    });
+    const parity = compute(() => first() & 1);
+    const leaf = compute(() => {
+      calls++;
+      return parity() + 10;
+    });
+    const seen: number[] = [];
+    const sub = (sync ? syncEffect : effect)(leaf, (n) => seen.push(n));
+    runEffects();
+    function write(value: number) {
+      x.set(value);
+      runEffects();
+    }
+    for (let i = 1; i <= 64; i++) write(4 * i);
+    calls = 0;
+    // A single hit breaks the run of misses.
+    for (let i = 257; i <= 263; i++) write(i);
+    write(267);
+    for (let i = 268; i <= 274; i++) write(i);
+    write(278);
+    expect(calls).toBe(14);
+
+    for (let i = 279; i <= 286; i++) write(i);
+    inputs = calls = 0;
+    seen.length = 0;
+    batch(() => {
+      x.set(287);
+      x.set(289);
+      // Ordinary invalidation has reached the leaf before demand.
+      const node = getAtomNode(leaf) as ComputedNode<number>;
+      expect(node.status).toBe(COMPUTED_STATUS_STALE);
+      expect([inputs, calls]).toEqual([0, 0]);
+    });
+    if (!sync) expect(inputs).toBe(0);
+    runEffects();
+    expect([inputs, calls]).toEqual([1, 1]);
+    expect(seen).toEqual([11]);
+
+    // The old checkpoint keeps changing. Its child now stays equal.
+    calls = 0;
+    for (let i = 1; i <= 96; i++) write(289 + 2 * i);
+    expect(calls).toBeLessThanOrEqual(34);
+    expect(seen).toEqual([11]);
+    write(482);
+    expect(seen).toEqual([11, 10]);
+    sub.destroy();
+    x.destroy();
+  });
+
+  it.each([
+    false,
+    true,
+  ])('counts actual changes under a mixed first reader (sync %s)', (sync) => {
+    const x = atom(0);
+    const y = atom(0);
+    const gate = compute(() => x() & 1);
+    const mixed = compute(() => y() + gate());
+    let calls = 0;
+    const plain = compute(() => {
+      calls++;
+      return gate() + 100;
+    });
+    const subscribe = sync ? syncEffect : effect;
+    let a = 0,
+      b = 0;
+    const left = subscribe(mixed, (v) => {
+      a = v;
+    });
+    const right = subscribe(plain, (v) => {
+      b = v;
+    });
+    runEffects();
+    function write(value: number) {
+      x.set(value);
+      runEffects();
+    }
+    for (let i = 1; i <= 64; i++) write(2 * i);
+    calls = 0;
+    for (let i = 129; i <= 135; i++) write(i);
+    write(137);
+    for (let i = 138; i <= 144; i++) write(i);
+    write(146);
+    expect(calls).toBe(14);
+    for (let i = 147; i <= 154; i++) write(i);
+    calls = 0;
+    batch(() => {
+      x.set(156);
+      const node = getAtomNode(plain) as ComputedNode<number>;
+      expect(node.status).toBe(COMPUTED_STATUS_STALE);
+      y.set(4);
+      expect(calls).toBe(0);
+    });
+    runEffects();
+    expect(calls).toBe(1);
+    expect([a, b]).toEqual([4, 100]);
+    for (let i = 1; i <= 64; i++) write(156 + 2 * i);
+    calls = 0;
+    for (let i = 65; i <= 80; i++) write(156 + 2 * i);
+    expect(calls).toBe(0);
+    write(317);
+    expect([a, b]).toEqual([5, 101]);
+    left.destroy();
+    right.destroy();
+    x.destroy();
+    y.destroy();
+  });
+
   it.each([false, true])('rediscovers late equal results (sync %s)', (sync) => {
     const x = atom(0);
     const p = compute(() => x() & 1);
