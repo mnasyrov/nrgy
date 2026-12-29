@@ -1,6 +1,60 @@
 # Migration
 
-## Purpose
+## Upgrading from @nrgyjs/* 2.0 to 2.1
+
+If you already use `@nrgyjs/*`, keep your imports, `count()` reads and
+`count.withUpdates(actions)` calls. The new `withUpdates(count, actions)`
+function is useful when you define actions separately. It returns a view of
+the same source. Destroying the view also ends the source's lifetime.
+
+```ts
+import { atom, batch, compute, withUpdates } from '@nrgyjs/core';
+
+const count = atom(1);
+const { set } = count;
+const counter = withUpdates(count, {
+  add: (value, by: number) => value + by,
+});
+const { add } = counter.updates;
+const doubled = compute(() => count() * 2);
+
+batch(() => {
+  set(2);
+  add(3);
+  console.log(doubled()); // 10
+});
+
+console.log(count(), counter()); // 5 5
+counter.destroy();
+```
+
+### What to check in your application
+
+1. **Dependencies.** When testing a prerelease, upgrade every `@nrgyjs/*`
+   package you use to the same candidate. The 2.0.0 integrations exclude
+   prerelease versions of core from their peer ranges. Check
+   `npm ls @nrgyjs/core`. Atoms, computations and effects in one graph must
+   use a single physical copy of core.
+2. **Pure computations.** A `compute` callback can be skipped when its
+   inputs keep their values. Move writes and external actions into handlers
+   or effects. `runAsUntracked` disables dependency tracking. A write to a
+   live atom from `compute`, even inside `runAsUntracked`, throws
+   `AtomUpdateError` before the updater runs.
+3. **Delivery order and errors.** Check final results after `batch` and
+   explicit reads inside it. Avoid relying on the relative order of
+   independent branches. If a synchronous subscriber throws, other pending
+   subscribers can still receive the value before the caller sees the error.
+   Cleanup also continues when a disposer fails.
+4. **Teardown.** After `destroy()` completes, core skips updater functions
+   and named actions. The `onDestroy()` handler can still write during
+   teardown in 2.1. If your application keeps a computation after
+   `scope.destroy()`, its last value may stay in memory until the next read.
+   Release references to unused computations along with their owner.
+
+If you tested 2.1.0-rc.0, replace `count.get()` with `count()`.
+Pass `count` directly when a callback needs to read the value.
+
+## Migrating from the monolithic nrgy package
 
 This page explains how to migrate from the legacy `nrgy` package line, such as
 `nrgy@0.0.46`, to the current `@nrgyjs/*` package structure and API.
