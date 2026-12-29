@@ -352,6 +352,10 @@ effects as usual. Detached computations stay lazy. Reads between writes
 belong to the next revision. Teardown drops any remaining records even
 when a callback throws.
 
+When a retry fails, the runtime uses the error version to identify which
+evaluation read the atom. A write to a previous branch therefore cannot
+report the new branch's error a second time.
+
 Retrying a failed computation can produce another error without an input
 write. Direct readers receive the latest error. A parent that handled the
 error keeps its fallback cached until the inputs change. A successful

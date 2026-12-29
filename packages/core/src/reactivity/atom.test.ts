@@ -330,6 +330,29 @@ describe('WritableAtom', () => {
       expect(read).toHaveBeenCalledTimes(2);
     });
 
+    it('does not report an error from a different branch twice', () => {
+      const enabled = atom(true);
+      const failure = new Error('switched');
+      const errors: unknown[] = [];
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          const sub = syncEffect(view, () => {}, {
+            onError: (error) => errors.push(error),
+          });
+          enabled.set(false);
+          expect(view).toThrow(failure);
+          source.set(2);
+          sub.destroy();
+        },
+      });
+      const view = compute(() => {
+        if (!enabled()) throw failure;
+        return source();
+      });
+      source.destroy();
+      expect(errors).toEqual([failure]);
+    });
+
     it('invalidates a cached fallback even when the failed read was retried', () => {
       const source: SourceAtom<number> = atom(1, {
         onDestroy() {

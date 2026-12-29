@@ -72,6 +72,7 @@ type Revision = {
   cleared?: boolean;
   // Only allocated for reads during synchronous source teardown.
   teardownReaders?: Map<ComputedNode<any>, Revision>;
+  teardownErrorVersion?: number;
 };
 
 // A registered effect occupies its own slot in the source's list.
@@ -923,7 +924,9 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
 function trackTeardownRead(source: AtomNode, reader: ComputedNode<any>): void {
   reader.inputMask |= source.inputMask;
   const readers = (revisionOf(source).teardownReaders ??= new Map());
-  readers.set(reader, revisionOf(reader));
+  const seen = revisionOf(reader);
+  seen.teardownErrorVersion = nextSafeInteger(reader.version);
+  readers.set(reader, seen);
 }
 
 function invalidateTeardownReads(source: AtomNode, revision: Revision): void {
@@ -932,9 +935,13 @@ function invalidateTeardownReads(source: AtomNode, revision: Revision): void {
   if (pendingStop) resumePropagation();
   const items: ObserverRef[] = [];
   for (const [node, seen] of readers) {
-    // A switched branch no longer depends on this input. Retrying a failed
-    // read can restore an older marker for parents that caught the error.
-    if (node.revision === seen || node.valueState === COMPUTED_VALUE_ERROR)
+    // A failed retry can restore an older marker for parents that caught
+    // the error. Each failure still increments the version exactly once.
+    if (
+      node.valueState === COMPUTED_VALUE_ERROR
+        ? node.version === seen.teardownErrorVersion
+        : node.revision === seen
+    )
       items.push({ node, source, index: -1 });
   }
   // commitAtomValue already detached this revision. A synchronous effect
