@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { batch } from '../utils/batch';
 import { runAsUntracked } from '../utils/runAsUntracked';
 import { runEffects } from '../utils/runEffects';
 
@@ -7,6 +8,7 @@ import {
   atom,
   compute,
   effect,
+  getAtomNode,
   syncEffect,
 } from './reactivity';
 import { type SourceAtom } from './types';
@@ -212,6 +214,178 @@ describe('WritableAtom', () => {
 
       store.destroy();
       expect(store()).toBe(0);
+    });
+
+    it('invalidates a lazy read made before the final write', () => {
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          expect(doubled()).toBe(2);
+          source.set(3);
+        },
+      });
+      const read = vi.fn(() => source() * 2);
+      const doubled = compute(read);
+      source.destroy();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect([source(), doubled()]).toEqual([3, 6]);
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('tracks reads between writes and preserves lazy parents across a batch', () => {
+      const source: SourceAtom<{ n: number }> = atom(
+        { n: 1 },
+        {
+          onDestroy() {
+            expect(parent()).toBe(2);
+            update(({ n }) => ({ n: n + 1 }));
+            expect(parent()).toBe(4);
+            mutate((value) => value.n++);
+            expect(child()).toBe(3);
+            updates.add(1);
+          },
+        },
+      );
+      const { update, mutate, updates, destroy } = source.withUpdates({
+        add: ({ n }, by: number) => ({ n: n + by }),
+      });
+      const child = compute(() => source().n);
+      const parent = compute(() => child() * 2);
+      batch(destroy);
+      const noise = atom(0);
+      for (let i = 1; i <= 40; i++) noise.set(i);
+      expect(parent()).toBe(8);
+      expect(getAtomNode(source).observerRefs).toBeUndefined();
+      expect(getAtomNode(source).revision).toBeUndefined();
+    });
+
+    it('keeps reads of nested teardowns separate even when cleanup throws', () => {
+      const first: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          second.destroy();
+          first.set(3);
+          expect(sum()).toBe(7);
+          throw new Error('cleanup');
+        },
+      });
+      const second: SourceAtom<number> = atom(2, {
+        onDestroy() {
+          first.destroy();
+          expect(sum()).toBe(3);
+          second.set(4);
+          expect(sum()).toBe(5);
+        },
+      });
+      const sum = compute(() => first() + second());
+      expect(first.destroy).toThrow('cleanup');
+      first.set(10);
+      expect(sum()).toBe(7);
+      for (const source of [first, second]) {
+        expect(getAtomNode(source).observerRefs).toBeUndefined();
+        expect(getAtomNode(source).revision).toBeUndefined();
+      }
+    });
+
+    it('updates a new reader during teardown without reconnecting the source', () => {
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          source.set(2);
+        },
+      });
+      const live = atom(10);
+      const sum = compute(() => source() + live());
+      const result = compute(() => sum() * 2);
+      const log: number[] = [];
+      let stop: (() => void) | undefined;
+      syncEffect(result, () => {}, {
+        onDestroy() {
+          stop = syncEffect(result, (value) => {
+            log.push(value);
+            if (value === 24) source.set(3);
+          }).destroy;
+        },
+      });
+      source.destroy();
+      live.set(11);
+      stop?.();
+      expect(log).toEqual([22, 24, 26, 28]);
+      expect(getAtomNode(source).observerRefs).toBeUndefined();
+    });
+
+    it('leaves a switched branch and untracked reads alone during cleanup', () => {
+      const enabled = atom(true);
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          expect(view()).toBe(1);
+          enabled.set(false);
+          expect(view()).toBe(2);
+          source.set(3);
+        },
+      });
+      const read = vi.fn(() =>
+        enabled() ? source() : runAsUntracked(source) + 1,
+      );
+      const view = compute(read);
+      source.destroy();
+      expect(view()).toBe(2);
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('invalidates a cached fallback even when the failed read was retried', () => {
+      const source: SourceAtom<number> = atom(1, {
+        onDestroy() {
+          expect(fallback()).toBe(-1);
+          expect(value).toThrow('missing');
+          source.set(2);
+        },
+      });
+      const value = compute(() => {
+        if (source() === 1) throw new Error('missing');
+        return source();
+      });
+      const fallback = compute(() => {
+        try {
+          return value();
+        } catch {
+          return -1;
+        }
+      });
+      source.destroy();
+      expect(fallback()).toBe(2);
+    });
+
+    it.each([
+      true,
+      false,
+    ])('delivers the final value once on a warmed path (sync %s)', (sync) => {
+      const source: SourceAtom<number> = atom(0, {
+        onDestroy() {
+          expect(parent()).toBe(2);
+          source.set(130);
+          expect(parent()).toBe(1);
+          source.set(131);
+        },
+      });
+      const parity = compute(() => source() % 2);
+      const view = compute(() => parity() + 1);
+      const parent = compute(view);
+      const seen: number[] = [];
+      const sub = effect(view, (value) => seen.push(value), { sync });
+      runEffects();
+      for (let i = 1; i <= 64; ++i) {
+        source.set(i * 2);
+        runEffects();
+      }
+      expect(parent()).toBe(1);
+      batch(() => {
+        source.set(129);
+        source.destroy();
+        expect(seen).toEqual([1]);
+      });
+      runEffects();
+      expect(parent()).toBe(2);
+      expect(seen).toEqual([1, 2]);
+      sub.destroy();
+      expect(getAtomNode(source).observerRefs).toBeUndefined();
     });
 
     it('guards computed writes even while the atom is being destroyed', () => {

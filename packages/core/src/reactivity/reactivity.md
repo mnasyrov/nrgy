@@ -276,9 +276,9 @@ For a selector and two alternatives only the third slot remains to check
 after the first two.
 
 The atom getter returns the value immediately when no observer is tracking
-reads or when the atom is being destroyed. Effects register their single
-edge separately. For a computed reader, only the distinct inputs already
-read in this evaluation can count as duplicates. For example, reading
+reads or when teardown has finished. Effects register their single edge
+separately while the atom is alive. For a computed reader, only the distinct
+inputs already read in this evaluation can count as duplicates. For example, reading
 `a, b, a, b` uses two edges even when a previous branch left a third edge
 in the list. Reading that previous branch again must reactivate its edge
 and record its current revision.
@@ -336,11 +336,21 @@ Computed readers of one revision share a marker recording when and how it first
 changed. For example, a write to one input followed by destruction of
 another clears the computation's own cache. Its readers still see the
 first event, an ordinary write, regardless of subsequent read order.
-No change log or list of detached readers is needed.
+Ordinary writes need no change log or list of detached readers.
 
 Every reset in a teardown cascade advances the runtime epoch before
 callbacks run. A detached parent read by an earlier callback must see a
 later reset, including when a new subscription is created during teardown.
+
+During teardown, a computation can read the atom before a callback writes
+its final value. For example, if `doubled = compute(() => source() * 2)`
+reads `1` inside `onDestroy()` and the callback then calls `source.set(3)`,
+the next call to `doubled()` returns `6`. The runtime records these reads
+on the atom's temporary revision without reconnecting the atom. A write
+consumes that revision, invalidates current readers and schedules their
+effects as usual. Detached computations stay lazy. Reads between writes
+belong to the next revision. Teardown drops any remaining records even
+when a callback throws.
 
 Retrying a failed computation can produce another error without an input
 write. Direct readers receive the latest error. A parent that handled the

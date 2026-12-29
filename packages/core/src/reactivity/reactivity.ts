@@ -70,6 +70,8 @@ type Revision = {
   plainChain?: true;
   changedAt: number;
   cleared?: boolean;
+  // Only allocated for reads during synchronous source teardown.
+  teardownReaders?: Map<ComputedNode<any>, Revision>;
 };
 
 // A registered effect occupies its own slot in the source's list.
@@ -908,9 +910,37 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
     storage.onDestroy?.();
   } catch (error) {
     failure ??= { error };
+  } finally {
+    // A last read without a subsequent write has no more work to do.
+    node.revision = undefined;
+    node.state = ATOM_STATE_DESTROYED;
   }
-  node.state = ATOM_STATE_DESTROYED;
   if (failure) throw failure.error;
+}
+
+// A cleanup can read a computation, write, then read and write again.
+// Track just the current evaluation, without reconnecting the dying atom.
+function trackTeardownRead(source: AtomNode, reader: ComputedNode<any>): void {
+  reader.inputMask |= source.inputMask;
+  const readers = (revisionOf(source).teardownReaders ??= new Map());
+  readers.set(reader, revisionOf(reader));
+}
+
+function invalidateTeardownReads(source: AtomNode, revision: Revision): void {
+  const readers = revision.teardownReaders;
+  if (!readers) return;
+  if (pendingStop) resumePropagation();
+  const items: ObserverRef[] = [];
+  for (const [node, seen] of readers) {
+    // A switched branch no longer depends on this input. Retrying a failed
+    // read can restore an older marker for parents that caught the error.
+    if (node.revision === seen || node.valueState === COMPUTED_VALUE_ERROR)
+      items.push({ node, source, index: -1 });
+  }
+  // commitAtomValue already detached this revision. A synchronous effect
+  // that reads again will therefore join the next write's own snapshot.
+  if (items.length)
+    propagateBranches({ items, live: items.length, effects: 0 }, false);
 }
 
 // The entire list belongs to this pass. There is no unread edge to move.
@@ -952,7 +982,11 @@ function getAtomValue<T>(storage: AtomStorage<T>): T {
   if (observer === undefined) return storage.value;
   const node = storage.node;
   if (node.state !== ATOM_STATE_ALIVE) {
-    if (observer.type === NODE_TYPE_COMPUTED) excludeStop(observer);
+    if (observer.type === NODE_TYPE_COMPUTED) {
+      excludeStop(observer);
+      if (node.state === ATOM_STATE_PREDESTROY)
+        trackTeardownRead(node, observer);
+    }
     return storage.value;
   }
   if (observer.type !== NODE_TYPE_COMPUTED) {
@@ -1057,6 +1091,8 @@ function commitAtomValue(node: AtomNode): void {
         node.observerRefs === RUNTIME.secondGroup ||
         node.observerRefs === RUNTIME.latestGroup))
   ) {
+    if (node.state === ATOM_STATE_PREDESTROY && revision)
+      invalidateTeardownReads(node, revision);
     return;
   }
 
