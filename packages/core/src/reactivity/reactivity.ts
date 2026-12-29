@@ -109,6 +109,9 @@ type AtomStorage<T> = {
 // Both stable states are nonpositive. LIVE marks a successful cache hit
 // whose inputs still propagate every invalidation to this node.
 const COMPUTED_STATUS_LIVE = -1;
+// Reserved only while a checkpoint is queued. Live cache hits and ordinary
+// stale reads need no shared pending-state lookup.
+const COMPUTED_STATUS_HELD = 3;
 /** @internal */
 export const COMPUTED_STATUS_STABLE = 0;
 /** @internal */
@@ -141,7 +144,8 @@ export type ComputedNode<T> = BaseSourceNode & {
     | typeof COMPUTED_STATUS_LIVE
     | typeof COMPUTED_STATUS_STABLE
     | typeof COMPUTED_STATUS_COMPUTING
-    | typeof COMPUTED_STATUS_STALE;
+    | typeof COMPUTED_STATUS_STALE
+    | typeof COMPUTED_STATUS_HELD;
 };
 
 /** @internal */
@@ -1297,6 +1301,7 @@ function beginStop(route: Traversal): boolean {
   for (let i = 0; i <= cut; i++) invalidate(nodes[i], RUNTIME.epoch);
   if (route.eager)
     for (const node of route.eager) invalidate(node, RUNTIME.epoch);
+  for (const node of nodes) node.status = COMPUTED_STATUS_HELD;
   pendingStop = route;
   if (effects.length === 1) notifyEffect(effects[0]);
   else {
@@ -1306,23 +1311,39 @@ function beginStop(route: Traversal): boolean {
   return true;
 }
 
-function handleStopRead(node: ComputedNode<any>): void {
+// The scheduler clears dirty immediately before reading the source.
+// An explicit read before that point must expose intermediate values.
+function readHeld<T>(node: ComputedNode<T>): T {
+  const route = pendingStop!;
+  const effect = route.effects[0];
+  if (checkingStop) checkStopCycle(checkingStop, node);
   if (
-    checkingStop &&
-    (node.status === COMPUTED_STATUS_LIVE ||
-      node === checkingStop.effects[0].source)
-  )
-    checkStopCycle(checkingStop, node);
-  if (pendingStop && (!checkingStop || node.status !== COMPUTED_STATUS_STALE))
-    resumePropagation();
+    !checkingStop &&
+    !effect.dirty &&
+    effect.source === node &&
+    !RUNTIME.activeObserver &&
+    !RUNTIME.hasOuterComputation
+  ) {
+    resolveStop(effect);
+    try {
+      return (getComputedValue<T>).call(node);
+    } finally {
+      failedStop = undefined;
+    }
+  }
+  if (pendingStop) resumePropagation();
+  return (getComputedValue<T>).call(node);
 }
 
 function resumePropagation(): void {
   const route = pendingStop!;
   pendingStop = undefined;
   route.verify = true;
-  for (let i = route.cut + 1; i < route.nodes.length; i++)
-    invalidate(route.nodes[i], RUNTIME.epoch);
+  for (const node of route.nodes) {
+    if (node.status !== COMPUTED_STATUS_HELD) continue;
+    node.status = COMPUTED_STATUS_STALE;
+    if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+  }
 }
 
 function resolveStop(effect: EffectNode<any>): void {
@@ -1335,6 +1356,8 @@ function resolveStop(effect: EffectNode<any>): void {
     resumePropagation();
     return;
   }
+  for (let i = 0; i <= route.cut; i++)
+    route.nodes[i].status = COMPUTED_STATUS_STALE;
   const gate = route.nodes[route.cut];
   const version = gate.version;
   checkingStop = route;
@@ -1350,6 +1373,10 @@ function resolveStop(effect: EffectNode<any>): void {
   if (pendingStop !== route) return;
   if (gate.status === COMPUTED_STATUS_LIVE && gate.version === version) {
     pendingStop = undefined;
+    for (let i = route.cut + 1; i < route.nodes.length; i++)
+      route.nodes[i].status = COMPUTED_STATUS_LIVE;
+    if (route.eager)
+      for (const node of route.eager) node.status = COMPUTED_STATUS_STALE;
     return;
   }
   resumePropagation();
@@ -1792,6 +1819,8 @@ function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
 // A write invalidates downstream readers once. A later reset can still
 // clear this node's cache, but must not clear those earlier readers.
 function invalidate(node: ComputedNode<any>, epoch: number): void {
+  // A second write before demand is already covered by this suspension.
+  if (node.status === COMPUTED_STATUS_HELD) return;
   node.status = COMPUTED_STATUS_STALE;
   if (node.revision) {
     node.revision.changedAt = epoch;
@@ -1962,6 +1991,9 @@ function inputsChanged(
 }
 
 function refreshDetached(node: ComputedNode<any>): boolean {
+  // A detached ancestor may trust the revision of a still-held live
+  // dependency without calling its getter. Expose that write first.
+  if (pendingStop) resumePropagation();
   // The first write to a direct atom is conclusive only after the last
   // check. Earlier writes can occur inside an untracked callback, and a
   // reset requires examining later inputs even if the first one changed.
@@ -2062,7 +2094,6 @@ function preserveFailedPath(node: ComputedNode<any>): boolean {
 // Keep the computation in the getter. A separate evaluator would take
 // an extra stack frame at each level of a deep chain.
 function getComputedValue<T>(this: ComputedNode<T>): T {
-  if (pendingStop || checkingStop) handleStopRead(this);
   const node = this;
   const reader = RUNTIME.activeObserver;
   if (node.status === COMPUTED_STATUS_LIVE) {
@@ -2079,6 +2110,8 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         // A tracked hit still needs to register the input below.
         return node.value;
       }
+    } else if (node.status === COMPUTED_STATUS_HELD) {
+      return readHeld(node);
     } else if (node.status === COMPUTED_STATUS_COMPUTING) {
       if (reader?.type === NODE_TYPE_COMPUTED) excludeStop(reader);
       throw new Error('Detected cycle in computations');
@@ -2468,7 +2501,6 @@ export function runEffect<T>(node: EffectNode<T>): void {
   // An effect always reads the same single source (including combineAtoms).
   // Only the first read has to discover the edge.
   const ref = RUNTIME.activeObserver === undefined ? node.source : undefined;
-  if (pendingStop) resolveStop(node);
   try {
     if (ref) {
       sourceValue = node.sourceAtom();
@@ -2479,7 +2511,6 @@ export function runEffect<T>(node: EffectNode<T>): void {
     isResultError = true;
     resultError = error;
   }
-  if (failedStop) failedStop = undefined;
   if (node.isDestroyed) return;
 
   try {

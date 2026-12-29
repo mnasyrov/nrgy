@@ -545,3 +545,13 @@ lazy. The public API is unchanged.
 A terminal reader of the checkpoint and additional plain atoms is always
 invalidated on write, even if siblings can reuse their caches. Such a
 reader must have no computed children. Other nodes must be unary.
+
+### Read
+
+On the Read branch a suspended traversal uses a temporary HELD status.
+Ordinary live reads and effect execution no longer test the pending route.
+The first scheduled read resolves the checkpoint. An explicit read or a
+detached reader validating its inputs resumes propagation. On a hit the
+prefix is current and suspended unary descendants regain LIVE without
+changing their revisions. This costs status writes across the route both
+at suspension and restoration. Mixed leaves remain stale until read.

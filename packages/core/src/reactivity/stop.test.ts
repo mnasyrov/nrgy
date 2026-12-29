@@ -35,16 +35,22 @@ describe('stopping a warmed path at a stable result', () => {
     inputs = calls = 0;
     seen.length = 0;
     const before = (getAtomNode(leaves[0]) as ComputedNode<number>).status;
+    const leafNode = getAtomNode(leaves[0]) as ComputedNode<number>;
+    const revision = leafNode.revision;
+    const version = leafNode.version;
     batch(() => {
       x.set(129);
       batch(() => x.set(131));
       x.set(132);
       expect(inputs).toBe(0);
       expect(calls).toBe(0);
-      expect((getAtomNode(leaves[0]) as ComputedNode<number>).status).toBe(
-        before,
-      );
+      // A transient status reserves the route without invalidating this cache.
+      expect(leafNode.revision).toBe(revision);
+      expect(leafNode.version).toBe(version);
+      expect(leafNode.revision?.changedAt ?? 0).toBe(0);
     });
+    expect(leafNode.status).toBe(before);
+    expect(leafNode.version).toBe(version);
     expect(inputs).toBe(1);
     expect(calls).toBe(0);
     expect(seen).toEqual([]);
@@ -261,5 +267,51 @@ describe('stopping a warmed path at a stable result', () => {
     subs.forEach((sub) => sub.destroy());
     x.destroy();
     y.destroy();
+  });
+
+  it.each([
+    false,
+    true,
+  ])('exposes a pending leaf to a detached ancestor (sync %s)', (sync) => {
+    const x = atom(0);
+    const p = compute(() => x() & 1);
+    const leaf = compute(() => p() + 5);
+    const external = compute(() => leaf() + 1);
+    const sub = (sync ? syncEffect : effect)(leaf, () => {});
+    runEffects();
+    for (let i = 1; i <= 64; i++) {
+      x.set(2 * i);
+      runEffects();
+    }
+    expect(external()).toBe(6);
+    batch(() => {
+      x.set(129);
+      expect(external()).toBe(7);
+      x.set(130);
+      expect(external()).toBe(6);
+    });
+    runEffects();
+    expect(external()).toBe(6);
+    sub.destroy();
+    x.destroy();
+  });
+  it('resumes a held prefix when a batch ends in an error', () => {
+    const x = atom(0);
+    const p = compute(() => x() & 1);
+    const leaf = compute(() => p() + 2);
+    const seen: number[] = [];
+    const sub = syncEffect(leaf, (n) => seen.push(n));
+    for (let i = 1; i <= 64; i++) x.set(2 * i);
+    expect(() =>
+      batch(() => {
+        x.set(129);
+        throw Error('batch failed');
+      }),
+    ).toThrow('batch failed');
+    expect(seen).toEqual([2, 3]);
+    x.set(130);
+    expect(seen).toEqual([2, 3, 2]);
+    sub.destroy();
+    x.destroy();
   });
 });
