@@ -3,6 +3,19 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.1...v2.1.0-rc.2) (2026-12-29)
+
+### Bug Fixes
+
+* **core:** skip obsolete readers when a computation switches to a failing branch during teardown ([9cf8a87](https://github.com/mnasyrov/nrgy/commit/9cf8a87296f1246f76bc4796b9fc3164d1a509e9))
+* **core:** reflect writes made in an atom’s `onDestroy()` on the next read of a cached computation ([1fb7780](https://github.com/mnasyrov/nrgy/commit/1fb7780ae1176f861defcabb1230ce7f0b696ad9))
+* **core:** keep pending computations connected to live inputs during `batch` and cancel a write if its comparator destroys the atom ([fb6133b](https://github.com/mnasyrov/nrgy/commit/fb6133b23a3cc49f7a6a4d0762c2275133f01c12))
+* **website:** fix links in the English and Russian documentation ([4d8adb9](https://github.com/mnasyrov/nrgy/commit/4d8adb946c1f50108a29f0ebf38dd7d6b4307c4b))
+
+### Documentation
+
+* Explain the 2.0 to 2.1 upgrade, independent subscriber order and reading a computation during teardown.
+
 # [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.0...v2.1.0-rc.1) (2026-12-29)
 
 ### Atoms and named updates
