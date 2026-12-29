@@ -314,4 +314,46 @@ describe('stopping a warmed path at a stable result', () => {
     sub.destroy();
     x.destroy();
   });
+
+  it.each([
+    false,
+    true,
+  ])('keeps the first reader on the stack after resumption (sync %s)', (sync) => {
+    for (const extra of [false, true]) {
+      const x = atom(0);
+      const y = atom(1);
+      const p = compute((): number => {
+        const n = x();
+        if (n !== 129) return n & 1;
+        if (extra) return y() + leaf();
+        try {
+          return leaf();
+        } catch {
+          return leaf();
+        }
+      });
+      const leaf = compute((): number => {
+        try {
+          return p() + 2;
+        } catch {
+          return -1;
+        }
+      });
+      const seen: number[] = [];
+      const sub = (sync ? syncEffect : effect)(leaf, (v) => seen.push(v));
+      runEffects();
+      for (let i = 1; i <= 64; i++) {
+        x.set(2 * i);
+        runEffects();
+      }
+      for (const n of [129, 131, 132]) {
+        x.set(n);
+        runEffects();
+      }
+      expect(seen).toEqual([2, -1, 3, 2]);
+      sub.destroy();
+      x.destroy();
+      y.destroy();
+    }
+  });
 });

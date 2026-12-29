@@ -555,3 +555,8 @@ detached reader validating its inputs resumes propagation. On a hit the
 prefix is current and suspended unary descendants regain LIVE without
 changing their revisions. This costs status writes across the route both
 at suspension and restoration. Mixed leaves remain stale until read.
+
+The first reader remains on the logical evaluation stack until the
+checkpoint returns. Adding a dependency or catching a cycle may already
+have cleared HELD. Reading that caller again must still report the cycle
+so the next valid update can recover.

@@ -2126,6 +2126,11 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
     }
 
     if (node.status === COMPUTED_STATUS_STALE) {
+      // A new input or a caught cycle can resume propagation inside the
+      // checkpoint. Its caller is still on the logical evaluation stack
+      // even though its temporary HELD status has already been removed.
+      if (checkingStop && node === checkingStop.effects[0].source)
+        checkStopCycle(checkingStop, node);
       RUNTIME.activeObserver = node;
       node.status = COMPUTED_STATUS_COMPUTING;
       node.revision = undefined;
