@@ -105,6 +105,14 @@ controller.increase();
 controller.destroy();
 ```
 
+## Reading atoms in 2.1
+
+Continue to read source and computed atoms with `a()`. If you tried RC0,
+replace `a.get()` with `a()` and pass `a` itself as the reader callback.
+Keep `compute` expressions pure. When an intermediate result stays equal,
+the runtime may reuse cached downstream values without running their
+expressions again. Reads inside a batch still see the latest writes.
+
 ## Named updates
 
 Use `withUpdates(source, actions)` or `source.withUpdates(actions)`. Both return

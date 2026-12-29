@@ -26,3 +26,7 @@ keeps its existing properties. The wrappers share a graph node, value,
 equality function and lifetime. Destroying either stops further actions
 through both. Updates follow the runtime's write guards, including the
 restriction on writes inside `compute()`.
+
+The helper delegates to the source method. A source created by 2.0 keeps
+the write and destruction rules of that runtime. Use a single instance
+of core for atoms, computations and effects that share a dependency graph.

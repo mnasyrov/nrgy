@@ -3,6 +3,25 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.0...v2.1.0-rc.1) (2026-12-29)
+
+### Atoms and named updates
+
+* Read atoms with `source()`. RC1 removes the `.get()` introduced in RC0. Pass `source` itself when a callback needs to read the value.
+* Keep the standalone `withUpdates(source, actions)` added in RC0 and the detachable `source.withUpdates(actions)` method from 2.0. Both views share the original value and lifetime.
+
+### Reactive updates
+
+* Reuse unchanged input positions during dependency tracking. On eligible paths the runtime can reuse downstream caches when a computed value stays equal. Pure computations may run fewer times.
+* Avoid redundant synchronous deliveries when a sibling already observed the same version. Mixed readers still check their other inputs. Repeated changes switch the path back to ordinary invalidation.
+* Preserve explicit reads inside `batch()` and cycle detection when a reader switches branches. Effects already queued keep their order.
+
+### Upgrading from 2.0.0
+
+* Writes during `compute()` are rejected even inside `runAsUntracked()`. Move writes into actions or effects. Updating a destroyed source skips the updater.
+* When testing this prerelease, upgrade the Nrgy integrations together with core. Peer ranges in the 2.0.0 integrations exclude prerelease versions of core.
+* Pending notifications and cleanup continue after errors. Avoid relying on the relative order of independent computed branches. A direct subscriber added inside a batch keeps its subscription position on subsequent writes.
+
 # [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0-rc.0) (2026-12-28)
 
 ### Features

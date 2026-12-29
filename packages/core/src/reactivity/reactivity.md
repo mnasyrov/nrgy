@@ -525,94 +525,48 @@ with an earlier 2.x release. The method can still be passed as a callback.
 
 [`withUpdates`](withUpdates.md)
 
-## Split experiment for 2.1
+## Reusing downstream caches
 
-On a warmed traversal the runtime samples up to 32 computation versions
-along the common prefix. Over the next four replays it looks for the first
-scalar result whose version stayed unchanged. Each version is compared
-only with the previous version of that node. Selection or exhaustion
-releases the temporary array. Computations require no additional field.
-A separate WeakSet excludes opaque reads, errors and cycles.
+A warm traversal can defer invalidating descendants until the first
+scheduled read. The runtime samples up to 32 versions on the common
+prefix. An unchanged scalar result can become a checkpoint. This is a
+runtime optimization. Evaluation counts and selection thresholds are
+not part of the public API.
 
-A write marks only the eligible prefix through the checkpoint stale.
-The first scheduled effect read checks the new version. A hit preserves
-downstream caches. A changed result, intermediate read, topology change
-or error resumes ordinary invalidation. The route shape is checked again
-before the next attempt after a miss. Effects retain their queue and order.
-Only one traversal can be suspended at once. Unobserved computations stay
-lazy. The public API is unchanged.
+The path must have live scalar caches, a shared scheduler, default
+equality and ordinary tracked reads. Errors, opaque reads, retired
+dependencies and cycles disqualify a path. A terminal reader may combine
+the checkpoint with other source atoms. It must still run. At least one
+other downstream computation must be eligible for reuse.
 
-A terminal reader of the checkpoint and additional plain atoms is always
-invalidated on write, even if siblings can reuse their caches. Such a
-reader must have no computed children. Other nodes must be unary.
+### Writes, reads and cancellation
 
-### Read
+Only one traversal can be pending. Claim clean effects in delivery order.
+If an effect is already queued, roll back only the new marks. The prefix
+and mixed leaves update their revision markers. All path nodes enter
+`HELD` directly. No computation runs just to inspect a write.
 
-On the Read branch a suspended traversal uses a temporary HELD status.
-Ordinary live reads and effect execution no longer test the pending route.
-The first scheduled read resolves the checkpoint. An explicit read or a
-detached reader validating its inputs resumes propagation. On a hit the
-prefix is current and suspended unary descendants regain LIVE without
-changing their revisions. This costs status writes across the route both
-at suspension and restoration. Mixed leaves remain stale until read.
+The first scheduled read checks the checkpoint. A mixed first reader
+evaluates inputs in its own order, so a branch change may drop the
+checkpoint. A plain reader keeps its logical callers on the cycle guard
+until the check returns. A graph edit or explicit read can resume ordinary
+invalidation during the check. The guard still protects real cycles.
 
-The first reader remains on the logical evaluation stack until the
-checkpoint returns. Adding a dependency or catching a cycle may already
-have cleared HELD. Reading that caller again must still report the cycle
-so the next valid update can recover.
+When the checkpoint is live and its version is unchanged, ordinary
+descendants regain their live caches. A plain first reader can return
+the restored value immediately. Mixed readers must still observe changes
+to their other inputs. Outside a batch on a plain synchronous path, the
+first delivery may finish immediately. Skip a remaining sibling only if
+no intervening write or cancellation occurred, its source is live and it
+has already observed the current version. Never remove a queued effect.
 
-## Combo experiment for 2.1
+### When values change
 
-Combine Read2 with Retry. A temporary HELD state protects pending values.
-After four unsuccessful observations an eligible traversal drops its probe
-and waits at least 32 replays before sampling again. The negative cut counter is
-local to the traversal. No additional per-node storage is required. A
-shape change or a failed validation still falls back to normal propagation.
-
-### Changing chains
-
-After eight consecutive changes at a selected checkpoint the traversal
-returns to ordinary invalidation. An equal result resets the count.
-An explicit read or graph edit that interrupts a check also breaks the
-sequence. The existing validation field stores this count. No computation
-or effect gains a field.
-
-At the start of a 32-replay pause a linear traversal saves its final
-computation's version in place of the sample. If that version advances by
-at least 32, the runtime waits another interval without allocating a new
-sample. Otherwise it samples the prefix again, so a different computation
-can become the checkpoint. Branching traversals always sample again after
-the pause. This hint can delay discovering a stable result. Only the
-normal eligibility and version checks can suppress a computation.
-
-### Cycles across intermediate readers
-
-If adding a new input resumes a suspended traversal, all intermediate
-callers remain on the logical stack until the checkpoint returns. Check
-that stack on stale reads after resumption. A mixed reader reached from
-the checkpoint must retain its cycle guard during a branch switch.
-
-### A mixed reader that changes its branch
-
-If the first reader read an atom before the checkpoint, let it select
-its branch at delivery. A changed atom can remove the dependency on the
-checkpoint. Keep siblings suspended during the read. Reuse their caches
-only if the checkpoint actually ran, its version stayed the same and the
-route remained valid. The active reader detects real cycles as usual.
-
-Both read paths count only a live checkpoint whose version changed. A reader
-that drops the checkpoint interrupts the sequence without counting a miss.
-
-### Hit experiment
-
-Claim clean effects before suspending a traversal, rolling back the prefix
-if a sibling is already pending. Mark the prefix and descendants HELD
-directly, preserving the revision updates on the prefix and mixed readers.
-A mixed first reader always evaluates its inputs in its own order. An
-ordinary first reader can return its restored value directly on equality.
-
-On a plain synchronous path outside a batch, the first delivery may resolve
-the stop immediately. Skip scheduling a remaining sibling only while its
-source is live and its current version was already delivered. A pending
-first delivery, a write, an interruption or a miss keeps normal scheduling.
-Queued effects are never removed.
+On a changed result, release held descendants and recheck the route
+before the next attempt. An equal result resets the consecutive miss
+count. Interruption breaks the sequence without counting a miss.
+After eight consecutive changes, or four unsuccessful observations
+during sampling, wait 32 replays before sampling again. A chain whose
+output advances on every replay may extend the pause. Sampling only
+affects whether reuse is attempted. A skip requires a validated path
+and an equal result on the current read.
