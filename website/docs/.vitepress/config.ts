@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type MarkdownIt from 'markdown-it';
 import { defineConfig } from 'vitepress';
 
@@ -9,7 +10,6 @@ export default defineConfig({
     'Documentation website for Nrgy.js packages and developer guides.',
   cleanUrls: true,
   lastUpdated: true,
-  ignoreDeadLinks: true,
   markdown: {
     config: configureMarkdown,
   },
@@ -251,7 +251,45 @@ function withPrefix(prefix: string, route: string) {
   return `${prefix}${route}` || '/';
 }
 
+// The site places translated pages under ru/ and root documents under project/.
+// Resolve links relative to their repository file before mapping to site routes.
+function contentLink(page: string, href: string): string {
+  const match = /^(ru\/)?content\/(.+)$/.exec(page);
+  if (!match || /^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href)) return href;
+
+  const [, locale, file] = match;
+  const source = file.replace(/^project\//, '');
+  const [link] = href.split(/[?#]/, 1);
+  const suffix = href.slice(link.length);
+  const dest = posix.join(posix.dirname(source), link);
+  if (dest.startsWith('../')) return href;
+
+  if (dest === 'CHANGELOG.md') {
+    return `/${locale || ''}content/project/${dest}${suffix}`;
+  }
+  if (
+    /^(?:AGENTS(?:\.ru)?\.md|lerna\.json|package\.json|website\/)/.test(dest)
+  ) {
+    return `${githubLink}/blob/main/${dest}${suffix}`;
+  }
+  if (!dest.endsWith('.md')) return href;
+  const prefix = dest.endsWith('.ru.md') ? '/ru/content/' : '/content/';
+  const target = dest.replace(/\.ru\.md$/, '.md');
+  return prefix + (target === 'README.md' ? 'project/' : '') + target + suffix;
+}
+
 function configureMarkdown(md: MarkdownIt) {
+  md.core.ruler.push('nrgy-content-links', ({ tokens, env }) => {
+    for (const block of tokens) {
+      for (const token of block.children ?? []) {
+        if (token.type !== 'link_open') continue;
+        const href = token.attrGet('href');
+        if (href) {
+          token.attrSet('href', contentLink(env.relativePath ?? '', href));
+        }
+      }
+    }
+  });
   const defaultFence = md.renderer.rules.fence?.bind(md.renderer.rules);
 
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
