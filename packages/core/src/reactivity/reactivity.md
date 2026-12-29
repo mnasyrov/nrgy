@@ -568,3 +568,10 @@ After four unsuccessful observations an eligible traversal drops its probe
 and waits 32 replays before sampling again. The negative cut counter is
 local to the traversal. No additional per-node storage is required. A
 shape change or a failed validation still falls back to normal propagation.
+
+### Cycles across intermediate readers
+
+If adding a new input resumes a suspended traversal, all intermediate
+callers remain on the logical stack until the checkpoint returns. Check
+that stack on stale reads after resumption. A mixed reader reached from
+the checkpoint must retain its cycle guard during a branch switch.

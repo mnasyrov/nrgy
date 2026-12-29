@@ -385,4 +385,68 @@ describe('stopping a warmed path at a stable result', () => {
     sub.destroy();
     x.destroy();
   });
+
+  it.each([
+    true,
+    false,
+  ])('keeps every logical caller during a new edge (sync %s)', (sync) => {
+    const x = atom(0),
+      y = atom(1);
+    const g = compute((): number => (x() === 129 ? y() + mid() : x() & 1));
+    const mid = compute((): number => {
+      try {
+        return g() + 2;
+      } catch {
+        return -1;
+      }
+    });
+    const end = compute(() => mid() + 100);
+    const seen: number[] = [];
+    const h = (sync ? syncEffect : effect)(end, (v) => seen.push(v));
+    runEffects();
+    for (let i = 1; i <= 64; i++) {
+      x.set(i * 2);
+      runEffects();
+    }
+    for (const n of [129, 131, 132]) {
+      x.set(n);
+      runEffects();
+    }
+    expect(seen).toEqual([102, 99, 103, 102]);
+    h.destroy();
+    x.destroy();
+    y.destroy();
+  });
+  it('keeps a nested mixed reader computing after a branch change', () => {
+    const x = atom(0),
+      y = atom(0),
+      z = atom(0);
+    const g = compute((): number => (x() === 129 ? b() : x() & 1));
+    const a = compute(() => g() + 100);
+    const b = compute((): number => {
+      if (!y()) return g();
+      z();
+      try {
+        return b() + 1;
+      } catch {
+        return -10;
+      }
+    });
+    const seen: number[] = [];
+    const sa = syncEffect(a, (v) => seen.push(v));
+    const sb = syncEffect(b, () => {});
+    for (let i = 1; i <= 64; i++) x.set(i * 2);
+    batch(() => {
+      x.set(129);
+      y.set(1);
+    });
+    expect(seen).toEqual([100, 90]);
+    x.set(131);
+    expect(seen).toEqual([100, 90, 101]);
+    sa.destroy();
+    sb.destroy();
+    x.destroy();
+    y.destroy();
+    z.destroy();
+  });
 });
