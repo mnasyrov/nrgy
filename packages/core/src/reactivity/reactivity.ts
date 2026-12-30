@@ -347,11 +347,11 @@ function disconnect(ref: ObserverRef): void {
 
 function releaseRoot(root: ComputedNode<any>): void {
   if (
+    !scalar(root.value) &&
     !teardownDepth &&
     root.reads === 1 &&
     root.dependencies.length === 1 &&
     'dependencies' in root.dependencies[0].source &&
-    !scalar(root.value) &&
     releaseChain(root)
   )
     return;
@@ -365,7 +365,7 @@ function releaseRoot(root: ComputedNode<any>): void {
       root.status = COMPUTED_STATUS_STABLE;
     if (root.revision?.owner?.parents)
       reconnectOwner(root, root.revision.owner);
-    if (first !== root) park(root);
+    if (first !== root && typeof root.value !== 'number') park(root);
     if (!next) {
       park(first);
       return;
