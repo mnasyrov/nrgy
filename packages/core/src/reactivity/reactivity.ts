@@ -66,6 +66,8 @@ export type ObserverRef = {
 // Readers share a marker only for the revision they actually observed.
 // A lazy parent can skip many resets without a log of prior revisions.
 type Revision = {
+  owner?: Owner;
+  linear?: Owner;
   // A detached reader verified a chain of single inputs ending at an atom.
   plainChain?: true;
   changedAt: number;
@@ -139,6 +141,7 @@ export type ComputedNode<T> = BaseSourceNode & {
   checkedAt: number;
   equal: ValueEqualityFn<T> | undefined;
   value: any;
+  cache: Entry | undefined;
   valueState:
     | typeof COMPUTED_VALUE_UNSET
     | typeof COMPUTED_VALUE_SET
@@ -343,6 +346,7 @@ function disconnect(ref: ObserverRef): void {
 }
 
 function releaseRoot(root: ComputedNode<any>): void {
+  const first = root;
   // An unshared chain needs neither a pending stack nor a branch scan.
   // Stop when detach finds another reader. Branches and unread tails
   // still need the general walk.
@@ -350,10 +354,17 @@ function releaseRoot(root: ComputedNode<any>): void {
     const next = detach(root.dependencies[0]);
     if (root.status === COMPUTED_STATUS_LIVE)
       root.status = COMPUTED_STATUS_STABLE;
-    if (!next) return;
+    if (root.revision?.owner?.parents)
+      reconnectOwner(root, root.revision.owner);
+    if (first !== root) park(root);
+    if (!next) {
+      park(first);
+      return;
+    }
     root = next;
   }
   updateUpstream(root, false);
+  if (first !== root) park(first);
 }
 
 // A long chain can have been cached one node at a time before subscription.
@@ -383,6 +394,9 @@ function updateUpstream(root: ComputedNode<any>, active: boolean): void {
       if (current.reads < current.dependencies.length) {
         pruneDependencies(current);
       }
+      if (current.revision?.owner?.parents)
+        reconnectOwner(current, current.revision.owner);
+      park(current);
     }
     current = next ?? pending?.pop();
   }
@@ -393,6 +407,19 @@ function attach(ref: ObserverRef): ComputedNode<any> | undefined {
   const source = ref.source;
   let list = source.observerRefs;
   if (traversals) forgetTraversals(list);
+  if ('dependencies' in source && !list?.live) {
+    if (source.cache) {
+      const holder = source.cache.owner;
+      source.value = cached(source, true);
+      if (holder.resetOnly) endOwner(holder, true);
+    }
+    const group = source.revision?.owner;
+    if (group?.parents) {
+      for (const parent of group.parents) disconnectOwner(parent, group);
+      group.parents = [];
+      group.priorWrite = false;
+    }
+  }
   if (!list) {
     ref.index = 0;
     list = {
@@ -840,6 +867,21 @@ function takeObservers(
   list.live = list.effects = 0;
 }
 
+// A callback may detach an active sibling whose reset has already been
+// scheduled. That sibling must keep its place in the original delivery.
+type ResetFrame = { pending: ObserverRef[]; inputs?: Set<ObserverRef> };
+const resetFrames: ResetFrame[] = [];
+function awaitsReset(node: ComputedNode<any>): boolean {
+  for (let i = resetFrames.length - 1; i >= 0; i--) {
+    const group = resetFrames[i];
+    // A nested destroy can reset the node before this callback returns.
+    // A new evaluation then owns different input slots and must subscribe
+    // to its own writes, even if the node appears in the old snapshot.
+    const inputs = (group.inputs ??= new Set(group.pending));
+    for (const ref of node.dependencies) if (inputs.has(ref)) return true;
+  }
+  return false;
+}
 function destroyObserverRefs(
   sourceNode: BaseSourceNode,
 ): { error: unknown } | undefined {
@@ -863,6 +905,11 @@ function destroyObserverRefs(
       } else {
         // A queued write keeps its delivery and its original equality test.
         if (ref.revision?.cleared) clearComputedCache(node);
+        else if (!node.observerRefs?.live) {
+          // An earlier callback can cancel the queued effect while this
+          // slot is pending. Complete its deferred last unsubscribe now.
+          park(node);
+        }
         // takeObservers detached the input, but this pending parent can
         // reuse its slot on the next read. Restore a surviving computed
         // edge only if a previous callback has not replaced it.
@@ -879,11 +926,15 @@ function destroyObserverRefs(
       node.source = undefined;
       // An already queued final value must still be delivered.
       if (node.dirty) continue;
+      const track = node.onDestroy && pending.length;
+      if (track) resetFrames.push({ pending });
       try {
         destroyEffect(node);
       } catch (error) {
         // A failing onDestroy must not leave siblings attached to other inputs.
         failure ??= { error };
+      } finally {
+        if (track) resetFrames.pop();
       }
     }
   }
@@ -891,6 +942,10 @@ function destroyObserverRefs(
 }
 
 let lastDestruction = 0;
+// PREDESTROY reads are temporarily notified by writes to the dying atom.
+// A sibling reset cannot settle that marker before this delivery finishes.
+let teardownDepth = 0;
+let pendingOwners: Set<Owner> | undefined;
 
 // A callback earlier in the cascade may have read a detached parent.
 // Every subsequent reset must be visible before the next callback can
@@ -909,13 +964,19 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
   }
   node.state = ATOM_STATE_PREDESTROY;
   beginReset();
+  teardownDepth++;
+  const former = node.revision?.linear;
   if (node.revision) {
     node.revision.changedAt = lastDestruction;
     node.revision.cleared = true;
+    if (node.revision.owner) endOwner(node.revision.owner, true);
     node.revision = undefined;
   }
 
   let failure = destroyObserverRefs(node);
+  // A prior effect may read a still-live linear path during teardown.
+  // Let the active cascade establish its order before revoking the root.
+  if (former) endOwner(former, true);
   traversals?.delete(node);
   try {
     storage.onDestroy?.();
@@ -925,6 +986,11 @@ function destroyAtom<T>(storage: AtomStorage<T>): void {
     // A last read without a subsequent write has no more work to do.
     node.revision = undefined;
     node.state = ATOM_STATE_DESTROYED;
+    if (!--teardownDepth && pendingOwners) {
+      const waiting = pendingOwners;
+      pendingOwners = undefined;
+      for (const guard of waiting) if (!guard.ended) endOwner(guard, true);
+    }
   }
   if (failure) throw failure.error;
 }
@@ -1102,6 +1168,8 @@ function commitAtomValue(node: AtomNode): void {
     // this revision. Further writes have no new readers until revisionOf.
     RUNTIME.lastInputWrite[node.id & 15] = RUNTIME.epoch;
     revision.changedAt = RUNTIME.epoch;
+    if (revision.owner) endOwner(revision.owner, false);
+    if (revision.linear) endOwner(revision.linear, false);
     node.revision = undefined;
   }
 
@@ -1381,14 +1449,20 @@ function beginStop(route: Traversal): boolean {
   // directly to HELD without an intermediate write of STALE.
   for (let i = 0; i <= cut; i++) {
     const node = nodes[i];
-    if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+    if (node.revision) {
+      node.revision.changedAt = RUNTIME.epoch;
+      if (node.revision.owner?.parents) endOwner(node.revision.owner, false);
+    }
     node.status = COMPUTED_STATUS_HELD;
   }
   for (let i = cut + 1; i < nodes.length; i++)
     nodes[i].status = COMPUTED_STATUS_HELD;
   if (route.eager) {
     for (const node of route.eager)
-      if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+      if (node.revision) {
+        node.revision.changedAt = RUNTIME.epoch;
+        if (node.revision.owner?.parents) endOwner(node.revision.owner, false);
+      }
   }
   pendingStop = route;
   if (effects.length === 1) scheduleEffect(effects[0]);
@@ -1505,7 +1579,10 @@ function resumePropagation(): void {
   for (const node of route.nodes) {
     if (node.status !== COMPUTED_STATUS_HELD) continue;
     node.status = COMPUTED_STATUS_STALE;
-    if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+    if (node.revision) {
+      node.revision.changedAt = RUNTIME.epoch;
+      if (node.revision.owner?.parents) endOwner(node.revision.owner, false);
+    }
   }
 }
 
@@ -1711,7 +1788,10 @@ function replayTraversal(source: AtomNode): boolean {
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     node.status = COMPUTED_STATUS_STALE;
-    if (node.revision) node.revision.changedAt = RUNTIME.epoch;
+    if (node.revision) {
+      node.revision.changedAt = RUNTIME.epoch;
+      if (node.revision.owner?.parents) endOwner(node.revision.owner, false);
+    }
   }
   if (siblings) {
     deliverMarked(effects);
@@ -1982,6 +2062,7 @@ export const compute: ComputeFn = function <T>(
     label: options?.label,
     status: COMPUTED_STATUS_STALE,
     type: NODE_TYPE_COMPUTED,
+    cache: undefined,
     value: undefined as any,
     valueState: COMPUTED_VALUE_UNSET,
     version: 0,
@@ -1999,22 +2080,404 @@ function createComputedAtom<T>(node: ComputedNode<T>): Atom<T> {
 
 // A write invalidates downstream readers once. A later reset can still
 // clear this node's cache, but must not clear those earlier readers.
-function invalidate(node: ComputedNode<any>, epoch: number): void {
+function invalidate(
+  node: ComputedNode<any>,
+  epoch: number,
+  lazy = false,
+): void {
   // A second write before demand is already covered by this suspension.
   if (node.status === COMPUTED_STATUS_HELD) return;
   node.status = COMPUTED_STATUS_STALE;
   if (node.revision) {
     node.revision.changedAt = epoch;
+    if (node.revision.owner?.parents)
+      endOwner(node.revision.owner, false, lazy);
+  }
+}
+
+// Ownership is separate from delivery. No table owns its cache entry key.
+// A chain of keys requires the getter and every contributing revision.
+type Owner = {
+  recent?: OwnerLink | undefined;
+  link?: OwnerLink | undefined;
+  nextSweep?: number;
+  values?: WeakMap<Entry, unknown> | undefined;
+  comparisons?: WeakMap<Entry, unknown> | undefined;
+  parents?: Owner[] | undefined;
+  children?: Set<OwnerLink> | undefined;
+  ended?: boolean;
+  priorWrite?: boolean;
+  resetOnly?: boolean;
+  resetChildren?: Set<OwnerLink> | undefined;
+  nextResetSweep?: number;
+  teardown?: boolean;
+};
+type Entry = { owner: Owner; last: boolean };
+
+// A live getter owns each entry and the parents needed for invalidation.
+// Reverse links only locate groups. One handle is shared across every
+// parent and the last-group shortcut, including when a guard reconnects.
+type OwnerLink = { deref(): Owner | undefined };
+const WeakOwner = (globalThis as { WeakRef?: new (target: Owner) => OwnerLink })
+  .WeakRef;
+
+function connectOwner(parent: Owner, child: Owner): void {
+  const link = (child.link ??= WeakOwner
+    ? new WeakOwner(child)
+    : { deref: () => child });
+  const children = child.resetOnly
+    ? (parent.resetChildren ??= new Set())
+    : (parent.children ??= new Set());
+  const threshold = child.resetOnly ? parent.nextResetSweep : parent.nextSweep;
+  // A scan costs at most one pass over the preceding peak. Refill at
+  // least half the new capacity before scanning this same list again.
+  if (WeakOwner && children.size >= (threshold ?? 32)) {
+    for (const entry of children) if (!entry.deref()) children.delete(entry);
+    const next = Math.max(32, children.size * 2);
+    if (child.resetOnly) parent.nextResetSweep = next;
+    else parent.nextSweep = next;
+  }
+  children.add(link);
+}
+
+function disconnectOwner(parent: Owner, child: Owner): void {
+  const link = child.link;
+  if (!link) return;
+  if (parent.recent === link) parent.recent = undefined;
+  (child.resetOnly ? parent.resetChildren : parent.children)?.delete(link);
+}
+
+// A parent observes only the first event at a derived input. A later
+// destruction can still reset the input itself without resetting that parent.
+function endOwner(root: Owner, reset: boolean, preserve = false): void {
+  let pending: Owner[] | undefined;
+  let resetPath = reset;
+  let owner: Owner | undefined = root;
+  while (owner) {
+    if (!owner.ended) {
+      owner.ended = true;
+      if (!preserve) owner.values = undefined;
+      resetPath = reset && !owner.priorWrite;
+      if (resetPath) owner.comparisons = undefined;
+      if (owner.parents) {
+        for (const parent of owner.parents) {
+          disconnectOwner(parent, owner);
+        }
+        owner.parents = undefined;
+      }
+      // A write never visits comparison-only links, including on a
+      // source with ordinary readers. A reset revokes both indexes.
+      if (owner.resetChildren) {
+        if (resetPath) {
+          for (const link of owner.resetChildren) {
+            const comparison = link.deref();
+            if (comparison) (pending ??= []).push(comparison);
+          }
+        }
+        owner.resetChildren = undefined;
+      }
+      if (owner.children) {
+        for (const link of owner.children) {
+          const next = link.deref();
+          if (!next) continue;
+          if (
+            next.teardown &&
+            teardownDepth &&
+            (resetPath || pendingOwners?.has(next))
+          ) {
+            (pendingOwners ??= new Set()).add(next);
+            continue;
+          }
+          if (!resetPath) next.priorWrite = true;
+          (pending ??= []).push(next);
+        }
+        owner.children = undefined;
+      }
+    }
+    owner = pending?.pop();
+  }
+}
+
+// Iterative postorder for previously unguarded scalar subgraphs. Each
+// intermediate marker can later become live and unlink its own parents.
+function ownerFor(ref: ObserverRef): Owner | undefined {
+  const revision = ref.revision;
+  if (!revision || revision.changedAt || ref.source.revision !== revision)
+    return;
+  if (revision.owner) return revision.owner;
+  if (
+    'dependencies' in ref.source &&
+    (ref.source.observerRefs?.live ||
+      (resetFrames.length && awaitsReset(ref.source)))
+  )
+    return (revision.owner = { parents: [] });
+  if ('state' in ref.source) return (revision.owner = {});
+  const stack = [ref];
+  const seen = new Set<Revision>();
+  while (stack.length) {
+    const top = stack[stack.length - 1];
+    const marker = top.revision!;
+    const child = top.source as ComputedNode<any>;
+    if (
+      child.observerRefs?.live ||
+      (resetFrames.length && awaitsReset(child))
+    ) {
+      marker.owner ??= { parents: [] };
+      stack.pop();
+      continue;
+    }
+    if (!seen.has(marker)) {
+      seen.add(marker);
+      for (let i = 0; i < child.reads; i++) {
+        const edge = child.dependencies[i];
+        const input = edge.revision;
+        if (
+          !input ||
+          input.changedAt ||
+          edge.source.revision !== input ||
+          input.owner ||
+          seen.has(input)
+        )
+          continue;
+        if ('state' in edge.source) input.owner = {};
+        else stack.push(edge);
+      }
+      continue;
+    }
+    stack.pop();
+    if (marker.owner) continue;
+    let first: Owner | undefined;
+    let parents: Owner[] | undefined;
+    for (let i = 0; i < child.reads; i++) {
+      const edge = child.dependencies[i];
+      const source = edge.revision;
+      if (
+        !source ||
+        source.changedAt ||
+        edge.source.revision !== source ||
+        !source.owner ||
+        source.owner.ended
+      )
+        continue;
+      if (!first) first = source.owner;
+      else if (source.owner !== first) (parents ??= [first]).push(source.owner);
+    }
+    parents ??= first ? [first] : [];
+    const group: Owner = { parents };
+    if (marker.teardownErrorVersion) group.teardown = true;
+    for (const parent of parents) connectOwner(parent, group);
+    marker.owner = group;
+  }
+  return revision.owner;
+}
+
+// A live checkpoint may suppress a change. Use actual delivery for
+// observed revisions and resume routing when their final observer leaves.
+function reconnectOwner(node: ComputedNode<any>, guard: Owner): void {
+  if (resetFrames.length && awaitsReset(node)) return;
+  if (!guard.parents || guard.ended) return;
+  guard.priorWrite = false;
+  if (node.revision?.teardownErrorVersion) guard.teardown = true;
+  for (const source of guard.parents) disconnectOwner(source, guard);
+  guard.parents = [];
+  for (let i = 0; i < node.reads; i++) {
+    const ref = node.dependencies[i];
+    let input = ownerFor(ref);
+    // An active checkpoint can keep the old dependency marker through
+    // a suppressed write. Its next reset still follows that earlier write.
+    if (
+      !input &&
+      ref.revision?.changedAt &&
+      'dependencies' in ref.source &&
+      ref.source.status <= COMPUTED_STATUS_STABLE
+    ) {
+      guard.priorWrite = true;
+      const marker = revisionOf(ref.source);
+      input = marker.owner ??= { parents: [] };
+    }
+    if (input && !input.ended && input !== guard) {
+      guard.parents.push(input);
+      connectOwner(input, guard);
+    }
+  }
+}
+// A default comparison has no baseline to save after a real write.
+// A shared input group lets even a wide cache hit use just one table.
+// Reuse only identical ordered groups without retaining prior generations.
+function groupFor(node: ComputedNode<any>): Owner | undefined {
+  let first: Owner | undefined;
+  let parents: Owner[] | undefined;
+  for (let i = 0; i < node.reads; i++) {
+    const input = ownerFor(node.dependencies[i]);
+    if (!input || input.ended) continue;
+    if (!first) first = input;
+    else if (input !== first) (parents ??= [first]).push(input);
+  }
+  if (!first || !parents) return first;
+  const recent = first.recent?.deref();
+  if (recent?.parents && recent.parents.length === parents.length) {
+    let i = 0;
+    while (i < parents.length && recent.parents[i] === parents[i]) i++;
+    if (i === parents.length) return recent;
+  }
+  const group: Owner = { parents };
+  for (const parent of parents) connectOwner(parent, group);
+  first.recent = group.link;
+  return group;
+}
+// This table never owns a comparator or an intermediate event marker.
+// Such markers must see the reset before any nested sibling write.
+function linearOwner(ref: ObserverRef): Owner | undefined {
+  // An unobserved, unconditional linear path has just one origin.
+  // Use its revocable table directly. Stop at an active node, a retry,
+  // a teardown read, a stale input or a branch. No extra traversal stack.
+  let cursor = ref;
+  for (let i = 0; i < 64; i++) {
+    const child = cursor.source;
+    const marker = cursor.revision;
+    if (!marker || marker.changedAt || child.revision !== marker) break;
+    if ('state' in child) return (marker.linear ??= {});
+    if (
+      child.observerRefs?.live ||
+      (resetFrames.length && awaitsReset(child)) ||
+      marker.owner ||
+      marker.teardownErrorVersion ||
+      child.reads !== 1 ||
+      child.dependencies.length !== 1 ||
+      child.valueState !== COMPUTED_VALUE_SET ||
+      child.status !== COMPUTED_STATUS_STABLE
+    )
+      break;
+    cursor = child.dependencies[0];
+  }
+  return ownerFor(ref);
+}
+
+// One private table per multi-input comparator. An input write retires
+// only that input's link. A reset on any still-current input revokes the
+// whole table. The owner never holds the getter's entry key strongly.
+function parkComparison(node: ComputedNode<any>, previous?: Entry): void {
+  const entry: Entry =
+    previous?.owner.resetOnly && !previous.owner.ended
+      ? previous
+      : { owner: { resetOnly: true, parents: [] }, last: true };
+  const group = entry.owner;
+  const old = group.parents!;
+  const parents: Owner[] = [];
+  let rebuild = false;
+  for (let i = 0; i < node.reads; i++) {
+    const parent = ownerFor(node.dependencies[i]);
+    if (!parent || parent.ended) continue;
+    const prior = old[parents.length];
+    if (prior && prior !== parent && !prior.ended) rebuild = true;
+    parents.push(parent);
+  }
+  // Remove previous links first when input order or membership changed.
+  // Otherwise a later removal could cancel an earlier add to the same Set.
+  if (old.length > parents.length) rebuild = true;
+  if (rebuild) for (const parent of old) disconnectOwner(parent, group);
+  for (let i = 0; i < parents.length; i++)
+    if (rebuild || old[i] !== parents[i]) connectOwner(parents[i], group);
+  group.parents = parents;
+  if (!parents.length) return;
+  (group.comparisons ??= new WeakMap()).set(entry, node.value);
+  node.cache = entry;
+  node.value = undefined;
+}
+
+// Discarding an ordinary stale result must preserve the validation
+// of a prior reset on its next read, even from inside teardown.
+const DISCARDED = Symbol();
+function park(node: ComputedNode<any>, previous?: Entry): void {
+  if (resetFrames.length && awaitsReset(node)) return;
+  if (
+    node.cache ||
+    !node.reads ||
+    node.valueState === COMPUTED_VALUE_UNSET ||
+    node.status > COMPUTED_STATUS_STALE
+  )
+    return;
+  let value: unknown = node.value;
+  if (value == null || typeof value === 'boolean' || typeof value === 'number')
+    return;
+  if (node.status === COMPUTED_STATUS_STALE) {
+    // A queued delivery can publish a write while an earlier teardown is
+    // still visiting siblings. Do not rewrite that marker during detach.
+    if (
+      !node.equal ||
+      (node.checkedAt < lastDestruction &&
+        node.dependencies.some((ref) => ref.revision?.cleared))
+    ) {
+      const validate = node.valueState === COMPUTED_VALUE_SET;
+      clearComputedCache(node);
+      if (validate) node.value = DISCARDED;
+      return;
+    }
+  }
+  const comparison = node.equal && node.valueState === COMPUTED_VALUE_SET;
+  if (!comparison || node.reads === 1) {
+    const owner =
+      node.reads === 1
+        ? !comparison && 'dependencies' in node.dependencies[0].source
+          ? linearOwner(node.dependencies[0])
+          : ownerFor(node.dependencies[0])
+        : groupFor(node);
+    if (!owner || owner.ended) return;
+    const entry: Entry = { owner, last: true };
+    const table = comparison
+      ? (owner.comparisons ??= new WeakMap())
+      : (owner.values ??= new WeakMap());
+    table.set(entry, value);
+    node.cache = entry;
+    node.value = undefined;
+    return;
+  }
+  if (WeakOwner) return parkComparison(node, previous);
+  // With no weak reverse links, intersect current inputs through keys.
+  let first: Entry | undefined;
+  for (let i = 0; i < node.reads; i++) {
+    const owner = ownerFor(node.dependencies[i]);
+    if (!owner || owner.ended) continue;
+    const table = comparison
+      ? (owner.comparisons ??= new WeakMap())
+      : (owner.values ??= new WeakMap());
+    const link: Entry = { owner, last: !first };
+    table.set(link, value);
+    value = first = link;
+  }
+  if (first) {
+    node.cache = first;
+    node.value = undefined;
+  }
+}
+
+function cached(node: ComputedNode<any>, restore = false): any {
+  let link = node.cache;
+  if (!link) return node.value;
+  if (restore) node.cache = undefined;
+  const comparison = node.equal && node.valueState === COMPUTED_VALUE_SET;
+  for (;;) {
+    const table = comparison ? link.owner.comparisons : link.owner.values;
+    if (!table) {
+      if (restore) node.valueState = COMPUTED_VALUE_UNSET;
+      return undefined;
+    }
+    const value = table.get(link);
+    if (link.last) return value;
+    link = value as Entry;
   }
 }
 
 function clearComputedCache(node: ComputedNode<any>): void {
+  if (node.cache?.owner.resetOnly) endOwner(node.cache.owner, true);
+  node.cache = undefined;
   node.value = undefined;
   node.valueState = COMPUTED_VALUE_UNSET;
 }
 
 function resetComputed<T>(node: ComputedNode<T>): void {
   beginReset();
+  if (node.revision?.owner?.parents) endOwner(node.revision.owner, true);
   invalidate(node, RUNTIME.epoch);
   if (node.revision) node.revision.cleared = true;
   clearComputedCache(node);
@@ -2113,9 +2576,9 @@ function needsRefresh(node: ComputedNode<any>): boolean {
     }
 
     if (!checkResets) {
-      invalidate(current, epoch);
+      invalidate(current, epoch, true);
       while (validationPath.length) {
-        invalidate(validationPath.pop()!, epoch);
+        invalidate(validationPath.pop()!, epoch, true);
       }
       return true;
     }
@@ -2147,7 +2610,7 @@ function inputsChanged(
     const ref = inputs[i];
     const source = ref.source;
     if (ref.revision !== source.revision || ref.revision!.changedAt) {
-      invalidate(node, epoch);
+      invalidate(node, epoch, true);
       return true;
     }
     if (
@@ -2163,7 +2626,7 @@ function inputsChanged(
     if (
       depth > 0 ? inputsChanged(source, epoch, depth - 1) : needsRefresh(source)
     ) {
-      invalidate(node, epoch);
+      invalidate(node, epoch, true);
       return true;
     }
   }
@@ -2187,7 +2650,7 @@ function refreshDetached(node: ComputedNode<any>): boolean {
   ) {
     const changedAt = deps[0].revision!.changedAt;
     if (changedAt && changedAt > node.checkedAt) {
-      invalidate(node, RUNTIME.epoch);
+      invalidate(node, RUNTIME.epoch, true);
       return true;
     }
   }
@@ -2289,7 +2752,7 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         else if (reader === undefined) node.status = COMPUTED_STATUS_LIVE;
       } else if (reader === undefined) {
         // A tracked hit still needs to register the input below.
-        return node.value;
+        return node.cache ? cached(node) : node.value;
       }
     } else if (node.status !== COMPUTED_STATUS_STALE) {
       if (node.status === COMPUTED_STATUS_HELD) return readHeld(node);
@@ -2297,7 +2760,7 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
       throw new Error('Detected cycle in computations');
     } else if (
       node.checkedAt < lastDestruction &&
-      node.valueState === COMPUTED_VALUE_SET &&
+      (node.valueState === COMPUTED_VALUE_SET || node.value === DISCARDED) &&
       !node.observerRefs?.live
     ) {
       // An input may have been destroyed after the last reader left and
@@ -2322,7 +2785,7 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
       node.reads = 0;
       node.inputMask = 0;
       try {
-        commitComputedValue(node, node.computation());
+        commitComputedValue(node, node.computation(), reader);
       } catch (error) {
         failComputedValue(node, error);
       }
@@ -2333,20 +2796,21 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         return finishComputedRead(node, reader);
     }
   }
-  if (reader === undefined) return node.value;
+  if (reader === undefined) return node.cache ? cached(node) : node.value;
   if (reader.type === NODE_TYPE_COMPUTED) {
     const pos = reader.reads;
     const inputs = reader.dependencies;
     // The chosen branch is already registered, even when its displaced
     // predecessor still occupies the next slot. Errors took the path above.
-    if (pos === 2 && inputs[1].source === node) return node.value;
+    if (pos === 2 && inputs[1].source === node)
+      return node.cache ? cached(node) : node.value;
     if (pos < inputs.length && inputs[pos].source === node) {
       const ref = inputs[pos];
       // Only a plain atom can be a retired input.
       reader.reads = pos + 1;
       reader.inputMask |= node.inputMask;
       ref.revision = node.revision ?? revisionOf(node);
-      return node.value;
+      return node.cache ? cached(node) : node.value;
     }
     // A wide computation can reread a few common inputs for each row.
     // The prefix already belongs to this evaluation. Compare identities
@@ -2358,14 +2822,14 @@ function getComputedValue<T>(this: ComputedNode<T>): T {
         inputs[2].source === node ||
         inputs[3].source === node)
     ) {
-      return node.value;
+      return node.cache ? cached(node) : node.value;
     }
     if (pos >= 8 && pos <= 16 && inputs[pos >>> 1].source === node)
-      return node.value;
+      return node.cache ? cached(node) : node.value;
     // Keep index lookup outside this recursive getter.
     if (pos > 4 && reader.bySource) {
       registerComputedIndex(node, reader, pos);
-      return node.value;
+      return node.cache ? cached(node) : node.value;
     }
   }
   return finishComputedRead(node, reader);
@@ -2385,17 +2849,33 @@ function registerComputedIndex(
   readInput(source, reader, ref, pos);
 }
 
-function commitComputedValue<T>(node: ComputedNode<T>, value: T): void {
+function commitComputedValue<T>(
+  node: ComputedNode<T>,
+  value: T,
+  reader: ObserverNode | undefined,
+): void {
   // Active inputs already propagate writes. The last detach restores
   // lazy checks, and a throwing comparator goes through failComputedValue.
   node.status = node.observerRefs?.live
     ? COMPUTED_STATUS_LIVE
     : COMPUTED_STATUS_STABLE;
-  const equal = node.equal ?? defaultEquals;
-  if (node.valueState !== COMPUTED_VALUE_SET || !equal(node.value, value)) {
-    node.value = value;
-    node.valueState = COMPUTED_VALUE_SET;
-    node.version = nextSafeInteger(node.version);
+  const previous = node.cache;
+  if (previous) node.value = cached(node, true);
+  try {
+    const equal = node.equal ?? defaultEquals;
+    if (node.valueState !== COMPUTED_VALUE_SET || !equal(node.value, value)) {
+      node.value = value;
+      node.valueState = COMPUTED_VALUE_SET;
+      node.version = nextSafeInteger(node.version);
+    }
+    if (
+      node.status === COMPUTED_STATUS_STABLE &&
+      (reader?.type !== NODE_TYPE_EFFECT || reader.isDestroyed || reader.source)
+    )
+      park(node, previous);
+  } finally {
+    if (previous?.owner.resetOnly && previous !== node.cache)
+      endOwner(previous.owner, true);
   }
 }
 
@@ -2403,9 +2883,12 @@ function failComputedValue(node: ComputedNode<any>, error: unknown): void {
   excludeStop(node);
   node.status = COMPUTED_STATUS_STABLE;
   node.inputMask = -1;
+  if (node.cache?.owner.resetOnly) endOwner(node.cache.owner, true);
+  node.cache = undefined;
   node.value = error;
   node.valueState = COMPUTED_VALUE_ERROR;
   node.version = nextSafeInteger(node.version);
+  if (!node.observerRefs?.live) park(node);
 }
 
 // Retrying can replace a revision without a write. When the retry also
@@ -2418,7 +2901,7 @@ function retryFailed<T>(
     failedStop = undefined;
     return finishComputedRead(node, reader);
   }
-  if (preserveFailedPath(node)) throw node.value;
+  if (preserveFailedPath(node)) throw node.cache ? cached(node) : node.value;
   const retry =
     node.checkedAt === RUNTIME.epoch ||
     !!node.observerRefs?.live ||
@@ -2431,11 +2914,25 @@ function retryFailed<T>(
   node.inputMask = 0;
   try {
     const value = node.computation();
-    if (previous) previous.changedAt = RUNTIME.epoch || -1;
-    commitComputedValue(node, value);
+    if (previous) {
+      previous.changedAt = RUNTIME.epoch || -1;
+      if (previous.owner) endOwner(previous.owner, false, true);
+    }
+    commitComputedValue(node, value, reader);
   } catch (error) {
-    if (retry) node.revision = previous;
+    if (retry) {
+      const transient: Revision | undefined = node.revision as
+        | Revision
+        | undefined;
+      if (previous && transient?.teardownErrorVersion) {
+        previous.teardownErrorVersion = transient.teardownErrorVersion;
+        if (previous.owner) previous.owner.teardown = true;
+      }
+      node.revision = previous;
+    }
     failComputedValue(node, error);
+    const guard = previous?.owner;
+    if (guard?.parents && !node.observerRefs?.live) reconnectOwner(node, guard);
   } finally {
     RUNTIME.activeObserver = reader;
     node.checkedAt = RUNTIME.epoch;
@@ -2469,10 +2966,10 @@ function finishComputedRead<T>(
 
   if (node.valueState === COMPUTED_VALUE_ERROR) {
     if (observer?.type === NODE_TYPE_COMPUTED) excludeStop(observer);
-    throw node.value;
+    throw node.cache ? cached(node) : node.value;
   }
 
-  return node.value;
+  return node.cache ? cached(node) : node.value;
 }
 
 // 2.0 allows one last invalidation from the previous branch. Retain at

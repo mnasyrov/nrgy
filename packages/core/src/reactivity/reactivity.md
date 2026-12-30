@@ -591,3 +591,61 @@ during sampling, wait 32 replays before sampling again. A chain whose
 output advances on every replay may extend the pause. Sampling only
 affects whether reuse is attempted. A skip requires a validated path
 and an equal result on the current read.
+
+## Detached cache ownership
+
+A successful first subscription restores direct access to the value. On the
+last unsubscribe or an unobserved read, the runtime moves nontrivial values
+and errors to weak tables on the current inputs. The getter owns the first
+key. Releasing it lets the collector reclaim the entry even if the inputs
+stay alive. Numbers, booleans and nullish values stay inline.
+
+For the default equality predicate, readers of the same ordered inputs can
+share a table. A hit takes one lookup. A short passive chain with a single
+input can use a separate table on its root. The runtime clears that table
+after visiting active observers and before calling the atom's own teardown
+handler. Earlier callbacks can still read a live intermediate.
+
+A custom equality predicate may need the previous object after a write.
+On multiple inputs, a detached getter can reuse a private weak table.
+Every current input can revoke this table when reset. A write removes
+only the changed input's link. After evaluating the getter, the runtime
+updates the changed links. If inputs switch order, it disconnects the
+old links before attaching replacements. A new active subscription
+removes these private links. Without `WeakRef` the runtime uses a chain
+of weak keys, one per current input. A reset cuts the chain.
+
+An intermediate revision forwards its first event. An
+observed intermediate follows actual propagation, including a suppressed
+write. If a computation reads a source in PREDESTROY, a nested write to
+that source may still settle its revision. The outermost synchronous
+teardown resolves any remaining pending resets.
+
+A live entry holds its group and parent groups. Reverse links use one
+shared `WeakRef` per dependent group, when available. The first sweep runs
+on insertion at 32 links. Later sweeps use twice the surviving count with
+a minimum of 32. Empty handles can remain until the next sweep or input
+change. Without `WeakRef`, the reverse index holds routing metadata until
+the input changes. The value tables still use weak keys.
+
+Teardown severs access to discarded entries synchronously. Physical memory
+reclamation depends on the garbage collector. The runtime schedules no
+cleanup task and calls no user computation to dispose of the payload.
+
+A callback may unsubscribe a later sibling during teardown. The original
+pending list still determines when that sibling resets. A failed retry
+preserves the temporary notification marker. A discarded stale object
+leaves a private marker so a read can still validate the prior reset.
+The runtime never passes this marker to a comparator.
+
+A pending snapshot applies only to the input slots it captured. Nested
+destruction can already have replaced the entire input list before the
+original callback returns.
+
+If a callback cancels a queued effect during the traversal, its last
+unsubscribe completes when the pending input is visited.
+
+Each input keeps comparison links separate from ordinary change listeners. A
+write drops the comparison index in one step and propagates through ordinary
+links. A reset visits both indexes, including on inputs shared by both kinds
+of readers.
