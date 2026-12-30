@@ -281,14 +281,55 @@ describe('Reverse links for detached groups', () => {
     const link = group.link!;
     expect(link.deref()).toBe(group);
     expect(first.recent).toBe(link);
-    expect(first.children?.has(link)).toBe(true);
-    expect(second.children?.has(link)).toBe(true);
+    expect(first.children).toBe(link);
+    expect(second.children).toBe(link);
     a.set(4);
-    expect(second.children?.has(link)).toBe(false);
+    expect(second.children).toBeUndefined();
     expect(first.recent).toBeUndefined();
     expect(group.values).toBeUndefined();
     expect(c().n).toBe(6);
   });
+  for (const custom of [false, true])
+    it(`promotes the second distinct reverse link and unlinks only its owner, custom ${custom}`, () => {
+      const a = atom(1),
+        x = atom(2),
+        y = atom(3);
+      const options = custom ? { equal: () => true } : undefined;
+      const left = compute(() => ({ n: a() + x() }), options);
+      const right = compute(() => ({ n: a() + y() }), options);
+      left();
+      const owner = getAtomNode(a).revision!.owner!;
+      const key = custom ? 'resetChildren' : 'children';
+      const first = nodeOf(left).cache!.owner;
+      expect(owner[key]).toBe(first.link);
+      const saved = right();
+      const second = nodeOf(right).cache!.owner;
+      const index = owner[key];
+      expect(index).toBeInstanceOf(Set);
+      if (!(index instanceof Set)) throw new Error('Expected two links');
+      expect([...index]).toEqual([first.link, second.link]);
+      x.destroy();
+      expect(index.size).toBe(1);
+      expect(index.has(second.link!)).toBe(true);
+      expect(right()).toBe(saved);
+      a.destroy();
+      expect(owner[key]).toBeUndefined();
+      expect(right()).not.toBe(saved);
+    });
+
+  it('skips an expired inline link during teardown of a mixed index', () => {
+    const a = atom(1),
+      x = atom(2);
+    const b = compute(() => ({ n: a() + x() }), { equal: () => true });
+    const before = b();
+    const owner = getAtomNode(a).revision!.owner!;
+    owner.children = { deref: () => undefined };
+    a.destroy();
+    expect(owner.children).toBeUndefined();
+    expect(owner.resetChildren).toBeUndefined();
+    expect(b()).not.toBe(before);
+  });
+
   it('compacts expired handles without losing surviving cached values', () => {
     const a = atom(1),
       x = atom(2),
@@ -298,8 +339,8 @@ describe('Reverse links for detached groups', () => {
     const first = group.parents![0];
     // Mock expired handles to avoid a test dependency on the GC scheduler.
     if (!('WeakRef' in globalThis)) return;
-    for (let i = 0; i < 40; i++)
-      first.children!.add({ deref: () => undefined });
+    first.children = new Set([group.link!]);
+    for (let i = 0; i < 40; i++) first.children.add({ deref: () => undefined });
     const y = atom(3);
     const other = compute(() => ({ n: a() + y() }));
     other();
@@ -319,10 +360,10 @@ describe('Reverse links for detached groups', () => {
     const parent = guard.parents![0],
       handle = guard.link!;
     const h = syncEffect(mid, () => {});
-    expect(parent.children?.has(handle)).toBe(false);
+    expect(parent.children).toBeUndefined();
     h.destroy();
     expect(guard.link).toBe(handle);
-    expect(parent.children?.has(handle)).toBe(true);
+    expect(parent.children).toBe(handle);
     expect(p()).toBe(first);
     a.destroy();
     expect(guard.values).toBeUndefined();
@@ -602,8 +643,10 @@ describe('Reverse links for detached groups', () => {
     const first = b();
     for (let i = 0; i < 1000; i++) syncEffect(b, () => {}).destroy();
     expect(b()).toBe(first);
-    expect(getAtomNode(a).revision!.owner!.resetChildren?.size).toBe(1);
-    expect(getAtomNode(x).revision!.owner!.resetChildren?.size).toBe(1);
+    const link = nodeOf(b).cache!.owner.link!;
+    expect(link.deref()).toBe(nodeOf(b).cache!.owner);
+    expect(getAtomNode(a).revision!.owner!.resetChildren).toBe(link);
+    expect(getAtomNode(x).revision!.owner!.resetChildren).toBe(link);
   });
 
   for (const first of [0, 7, 15])
@@ -633,7 +676,7 @@ describe('Reverse links for detached groups', () => {
     );
     const first = readers.map((b) => b());
     const owner = getAtomNode(a).revision!.owner!;
-    expect(owner.resetChildren!.size).toBe(128);
+    expect(owner.resetChildren).toHaveProperty('size', 128);
     let visits = 0;
     const link = readers.map((b) => nodeOf(b).cache!.owner.link!);
     for (const item of link) {

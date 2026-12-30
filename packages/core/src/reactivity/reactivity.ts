@@ -2104,11 +2104,11 @@ type Owner = {
   values?: WeakMap<Entry, unknown> | undefined;
   comparisons?: WeakMap<Entry, unknown> | undefined;
   parents?: Owner[] | undefined;
-  children?: Set<OwnerLink> | undefined;
+  children?: OwnerLinks | undefined;
   ended?: boolean;
   priorWrite?: boolean;
   resetOnly?: boolean;
-  resetChildren?: Set<OwnerLink> | undefined;
+  resetChildren?: OwnerLinks | undefined;
   nextResetSweep?: number;
   teardown?: boolean;
 };
@@ -2118,6 +2118,7 @@ type Entry = { owner: Owner; last: boolean };
 // Reverse links only locate groups. One handle is shared across every
 // parent and the last-group shortcut, including when a guard reconnects.
 type OwnerLink = { deref(): Owner | undefined };
+type OwnerLinks = OwnerLink | Set<OwnerLink>;
 const WeakOwner = (globalThis as { WeakRef?: new (target: Owner) => OwnerLink })
   .WeakRef;
 
@@ -2125,9 +2126,18 @@ function connectOwner(parent: Owner, child: Owner): void {
   const link = (child.link ??= WeakOwner
     ? new WeakOwner(child)
     : { deref: () => child });
-  const children = child.resetOnly
-    ? (parent.resetChildren ??= new Set())
-    : (parent.children ??= new Set());
+  const children = child.resetOnly ? parent.resetChildren : parent.children;
+  if (children === link) return;
+  // Keep the first handle inline. Promote only on a second distinct
+  // handle, then reuse that set across removals and reattachments.
+  if (!(children instanceof Set)) {
+    const links = children
+      ? new Set<OwnerLink>().add(children).add(link)
+      : link;
+    if (child.resetOnly) parent.resetChildren = links;
+    else parent.children = links;
+    return;
+  }
   const threshold = child.resetOnly ? parent.nextResetSweep : parent.nextSweep;
   // A scan costs at most one pass over the preceding peak. Refill at
   // least half the new capacity before scanning this same list again.
@@ -2144,7 +2154,37 @@ function disconnectOwner(parent: Owner, child: Owner): void {
   const link = child.link;
   if (!link) return;
   if (parent.recent === link) parent.recent = undefined;
-  (child.resetOnly ? parent.resetChildren : parent.children)?.delete(link);
+  const children = child.resetOnly ? parent.resetChildren : parent.children;
+  if (children === link) {
+    if (child.resetOnly) parent.resetChildren = undefined;
+    else parent.children = undefined;
+  } else if (children instanceof Set) children.delete(link);
+}
+
+function enqueueChild(
+  link: OwnerLink,
+  reset: boolean,
+  pending: Owner[] | undefined,
+): Owner[] | undefined {
+  const next = link.deref();
+  if (!next) return pending;
+  if (next.teardown && teardownDepth && (reset || pendingOwners?.has(next))) {
+    (pendingOwners ??= new Set()).add(next);
+    return pending;
+  }
+  if (!reset) next.priorWrite = true;
+  (pending ??= []).push(next);
+  return pending;
+}
+
+function enqueueChildren(
+  links: OwnerLinks,
+  reset: boolean,
+  pending: Owner[] | undefined,
+): Owner[] | undefined {
+  if (!(links instanceof Set)) return enqueueChild(links, reset, pending);
+  for (const link of links) pending = enqueueChild(link, reset, pending);
+  return pending;
 }
 
 // A parent observes only the first event at a derived input. A later
@@ -2168,29 +2208,12 @@ function endOwner(root: Owner, reset: boolean, preserve = false): void {
       // A write never visits comparison-only links, including on a
       // source with ordinary readers. A reset revokes both indexes.
       if (owner.resetChildren) {
-        if (resetPath) {
-          for (const link of owner.resetChildren) {
-            const comparison = link.deref();
-            if (comparison) (pending ??= []).push(comparison);
-          }
-        }
+        if (resetPath)
+          pending = enqueueChildren(owner.resetChildren, true, pending);
         owner.resetChildren = undefined;
       }
       if (owner.children) {
-        for (const link of owner.children) {
-          const next = link.deref();
-          if (!next) continue;
-          if (
-            next.teardown &&
-            teardownDepth &&
-            (resetPath || pendingOwners?.has(next))
-          ) {
-            (pendingOwners ??= new Set()).add(next);
-            continue;
-          }
-          if (!resetPath) next.priorWrite = true;
-          (pending ??= []).push(next);
-        }
+        pending = enqueueChildren(owner.children, resetPath, pending);
         owner.children = undefined;
       }
     }
@@ -2860,6 +2883,19 @@ function commitComputedValue<T>(
     ? COMPUTED_STATUS_LIVE
     : COMPUTED_STATUS_STABLE;
   const previous = node.cache;
+  // A numeric result needs no detached table. A saved result or custom
+  // comparator still goes through restoration and the full equality path.
+  if (!previous && typeof value === 'number' && node.equal === undefined) {
+    if (
+      node.valueState !== COMPUTED_VALUE_SET ||
+      !defaultEquals(node.value, value)
+    ) {
+      node.value = value;
+      node.valueState = COMPUTED_VALUE_SET;
+      node.version = nextSafeInteger(node.version);
+    }
+    return;
+  }
   if (previous) node.value = cached(node, true);
   try {
     const equal = node.equal ?? defaultEquals;

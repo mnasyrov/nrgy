@@ -649,3 +649,16 @@ Each input keeps comparison links separate from ordinary change listeners. A
 write drops the comparison index in one step and propagates through ordinary
 links. A reset visits both indexes, including on inputs shared by both kinds
 of readers.
+
+Each index stores its first handle directly. A second distinct handle
+promotes that index to a `Set`. Subsequent removals leave the set available
+for reuse until the index is discarded. Removing an inline handle clears
+its slot immediately. Both representations preserve the same traversal
+order and reset rules.
+
+### Numeric results
+
+A successful numeric computation with default equality and no saved entry
+updates its value and version directly. The comparison still uses `Object.is`,
+including for signed zero and NaN. A saved entry must be restored first.
+Custom comparisons and error recovery retain their normal handling.
