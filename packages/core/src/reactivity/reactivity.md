@@ -359,6 +359,12 @@ effects as usual. Detached computations stay lazy. Reads between writes
 belong to the next revision. Teardown drops any remaining records even
 when a callback throws.
 
+When the last write makes a detached result stale, the runtime drops
+that reader's ordinary value or error, including after cancellation of
+a queued observer. Other readers sharing the table keep their entries.
+A read without a later write remains valid. A custom comparator can
+still use the previous successful result on a write.
+
 When a retry fails, the runtime uses the error version to identify which
 evaluation read the atom. A write to a previous branch therefore cannot
 report the new branch's error a second time.
@@ -368,6 +374,14 @@ write. Direct readers receive the latest error. A parent that handled the
 error keeps its fallback cached until the inputs change. A successful
 retry marks the previous revision as changed, even before the first write.
 A detached parent can then validate its cache on the next epoch.
+
+The runtime retires the previous revision's cache at the next write
+or reset. This lets an already checked reader reuse its fallback within
+the epoch and lets other inputs revoke it without waiting for a read.
+For a derived input the first change determines whether its readers
+can compare against their old results. A reset starts a new epoch, so
+it precedes a retry that succeeds in that same epoch, in either read
+order. A successful retry before the reset counts as a write.
 
 Retrying from another node in a temporary cycle can disconnect a reader
 from the input that resolves the cycle. The runtime checks active failed

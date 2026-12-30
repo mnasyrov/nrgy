@@ -953,6 +953,7 @@ let pendingOwners: Set<Owner> | undefined;
 function beginReset(): void {
   if (pendingStop) resumePropagation();
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
+  if (deferredWrites) finishDeferredWrites();
   lastDestruction = RUNTIME.epoch;
 }
 
@@ -1017,8 +1018,16 @@ function invalidateTeardownReads(source: AtomNode, revision: Revision): void {
       node.valueState === COMPUTED_VALUE_ERROR
         ? node.version === seen.teardownErrorVersion
         : node.revision === seen
-    )
+    ) {
+      // The dying input has no ordinary edge. The result can be inline
+      // or in another input's shared table. Drop only this reader's key.
+      if (
+        !node.observerRefs?.live &&
+        (!node.equal || node.valueState === COMPUTED_VALUE_ERROR)
+      )
+        discardStale(node);
       items.push({ node, source, index: -1 });
+    }
   }
   // commitAtomValue already detached this revision. A synchronous effect
   // that reads again will therefore join the next write's own snapshot.
@@ -1160,6 +1169,7 @@ function updateAtomValue<T>(
 function commitAtomValue(node: AtomNode): void {
   node.version = nextSafeInteger(node.version);
   RUNTIME.epoch = nextSafeInteger(RUNTIME.epoch);
+  if (deferredWrites) finishDeferredWrites();
   RUNTIME.recentMasks[RUNTIME.epoch & 31] = node.inputMask;
 
   const revision = node.revision;
@@ -2090,8 +2100,10 @@ function invalidate(
   node.status = COMPUTED_STATUS_STALE;
   if (node.revision) {
     node.revision.changedAt = epoch;
-    if (node.revision.owner?.parents)
-      endOwner(node.revision.owner, false, lazy);
+    if (node.revision.owner?.parents) {
+      if (lazy) deferWrite(node.revision.owner);
+      else endOwner(node.revision.owner, false);
+    }
   }
 }
 
@@ -2187,16 +2199,32 @@ function enqueueChildren(
   return pending;
 }
 
+// After a successful retry, a reader checked in the same epoch can
+// still use its fallback. Keep the links until that epoch ends. A
+// reader that becomes live in the meantime leaves this path in attach.
+// Use the usual weak child index so dropped graphs can be collected
+// even if many retries succeed before the next write.
+let deferredWrites: Owner | undefined;
+
+function deferWrite(owner: Owner): void {
+  if (!owner.ended) connectOwner((deferredWrites ??= {}), owner);
+}
+
+function finishDeferredWrites(): void {
+  endOwner(deferredWrites!, false);
+  deferredWrites = undefined;
+}
+
 // A parent observes only the first event at a derived input. A later
 // destruction can still reset the input itself without resetting that parent.
-function endOwner(root: Owner, reset: boolean, preserve = false): void {
+function endOwner(root: Owner, reset: boolean): void {
   let pending: Owner[] | undefined;
   let resetPath = reset;
   let owner: Owner | undefined = root;
   while (owner) {
     if (!owner.ended) {
       owner.ended = true;
-      if (!preserve) owner.values = undefined;
+      owner.values = undefined;
       resetPath = reset && !owner.priorWrite;
       if (resetPath) owner.comparisons = undefined;
       if (owner.parents) {
@@ -2411,11 +2439,17 @@ function parkComparison(node: ComputedNode<any>, previous?: Entry): void {
 // Discarding an ordinary stale result must preserve the validation
 // of a prior reset on its next read, even from inside teardown.
 const DISCARDED = Symbol();
+function discardStale(node: ComputedNode<any>): void {
+  if (node.valueState === COMPUTED_VALUE_UNSET) return;
+  const validate = node.valueState === COMPUTED_VALUE_SET;
+  clearComputedCache(node);
+  if (validate) node.value = DISCARDED;
+}
+
 function park(node: ComputedNode<any>, previous?: Entry): void {
   if (resetFrames.length && awaitsReset(node)) return;
   if (
     node.cache ||
-    !node.reads ||
     node.valueState === COMPUTED_VALUE_UNSET ||
     node.status > COMPUTED_STATUS_STALE
   )
@@ -2428,15 +2462,17 @@ function park(node: ComputedNode<any>, previous?: Entry): void {
     // still visiting siblings. Do not rewrite that marker during detach.
     if (
       !node.equal ||
+      node.valueState === COMPUTED_VALUE_ERROR ||
       (node.checkedAt < lastDestruction &&
         node.dependencies.some((ref) => ref.revision?.cleared))
     ) {
-      const validate = node.valueState === COMPUTED_VALUE_SET;
-      clearComputedCache(node);
-      if (validate) node.value = DISCARDED;
+      discardStale(node);
       return;
     }
   }
+  // A final observer can leave after a queued teardown write, even
+  // when the dying atom was the only input.
+  if (!node.reads) return;
   const comparison = node.equal && node.valueState === COMPUTED_VALUE_SET;
   if (!comparison || node.reads === 1) {
     const owner =
@@ -2612,7 +2648,14 @@ function needsRefresh(node: ComputedNode<any>): boolean {
     const marker = current.revision;
     // For a detached computation inputs are visited in read order. Only
     // the first event in time reached its readers before they detached.
-    if (marker && (!marker.changedAt || change.changedAt < marker.changedAt)) {
+    // A reset starts an epoch. A retry can subsequently succeed in
+    // that same epoch, so the reset wins a tie in either input order.
+    if (
+      marker &&
+      (!marker.changedAt ||
+        change.changedAt < marker.changedAt ||
+        (change.changedAt === marker.changedAt && change.cleared))
+    ) {
       marker.changedAt = change.changedAt;
       marker.cleared = change.cleared;
     }
@@ -2952,7 +2995,7 @@ function retryFailed<T>(
     const value = node.computation();
     if (previous) {
       previous.changedAt = RUNTIME.epoch || -1;
-      if (previous.owner) endOwner(previous.owner, false, true);
+      if (previous.owner) deferWrite(previous.owner);
     }
     commitComputedValue(node, value, reader);
   } catch (error) {
