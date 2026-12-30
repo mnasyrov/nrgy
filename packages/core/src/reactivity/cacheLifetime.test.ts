@@ -122,6 +122,55 @@ describe('Fallback lifetime after a successful retry', () => {
     });
   }
 
+  it('keeps the downstream fallback revocable across an intermediate read', () => {
+    const fault = atom(true);
+    const x = atom(1);
+    const d = compute(() => {
+      if (runAsUntracked(fault)) throw Error('retry');
+      return 2;
+    });
+    const b = compute(() => {
+      const n = x();
+      try {
+        return d();
+      } catch {
+        return n;
+      }
+    });
+    const q = compute(() => new Uint8Array(b()));
+    const first = q();
+    const entry = nodeOf(q).cache!;
+    expect(entry.owner.values?.get(entry)).toBe(first);
+    fault.set(false);
+    expect(d()).toBe(2);
+    expect(b()).toBe(2);
+    x.destroy();
+    expect(entry.owner.values?.get(entry)).toBeUndefined();
+    expect(q().length).toBe(2);
+  });
+
+  it('keeps the cached object across reactivation of a stable checkpoint', () => {
+    const source = atom(0);
+    const unrelated = atom(0);
+    const gate = compute(() => source() & 1);
+    const middle = compute(() => gate() + 1);
+    const end = compute(() => middle() * 3);
+    const b = compute(() => ({ n: end() }));
+    const h = syncEffect(end, () => {});
+    b();
+    for (let i = 1; i <= 48; i++) {
+      source.set(i * 2);
+      b();
+    }
+    h.destroy();
+    const first = b();
+    const again = syncEffect(end, () => {});
+    expect(b()).toBe(first);
+    unrelated.set(3);
+    expect(b()).toBe(first);
+    again.destroy();
+  });
+
   it('keeps a checked result when the intermediate reader becomes live', () => {
     const fault = atom(true);
     const other = atom(0);

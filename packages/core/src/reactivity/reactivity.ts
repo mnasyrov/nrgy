@@ -2100,10 +2100,12 @@ function invalidate(
   node.status = COMPUTED_STATUS_STALE;
   if (node.revision) {
     node.revision.changedAt = epoch;
-    if (node.revision.owner?.parents) {
-      if (lazy) deferWrite(node.revision.owner);
-      else endOwner(node.revision.owner, false);
-    }
+    const owner = node.revision.owner;
+    // A lazy read on the retry path must leave its descendants
+    // reachable until the fallback expires. An unrelated checkpoint
+    // can still suppress a write and keep its result past this epoch.
+    if (owner?.parents && (!lazy || owner.retryAt !== epoch))
+      endOwner(owner, false, lazy);
   }
 }
 
@@ -2119,6 +2121,7 @@ type Owner = {
   children?: OwnerLinks | undefined;
   ended?: boolean;
   priorWrite?: boolean;
+  retryAt?: number;
   resetOnly?: boolean;
   resetChildren?: OwnerLinks | undefined;
   nextResetSweep?: number;
@@ -2206,8 +2209,21 @@ function enqueueChildren(
 // even if many retries succeed before the next write.
 let deferredWrites: Owner | undefined;
 
-function deferWrite(owner: Owner): void {
-  if (!owner.ended) connectOwner((deferredWrites ??= {}), owner);
+function deferRetry(root: Owner): void {
+  if (root.ended) return;
+  connectOwner((deferredWrites ??= {}), root);
+  // Only ordinary paths carry the write. Mark shared descendants once
+  // so an intervening read cannot disconnect the rest of a deep chain.
+  let pending: Owner[] | undefined;
+  let owner: Owner | undefined = root;
+  while (owner) {
+    if (!owner.ended && owner.retryAt !== RUNTIME.epoch) {
+      owner.retryAt = RUNTIME.epoch;
+      if (owner.children)
+        pending = enqueueChildren(owner.children, false, pending);
+    }
+    owner = pending?.pop();
+  }
 }
 
 function finishDeferredWrites(): void {
@@ -2217,14 +2233,14 @@ function finishDeferredWrites(): void {
 
 // A parent observes only the first event at a derived input. A later
 // destruction can still reset the input itself without resetting that parent.
-function endOwner(root: Owner, reset: boolean): void {
+function endOwner(root: Owner, reset: boolean, preserve = false): void {
   let pending: Owner[] | undefined;
   let resetPath = reset;
   let owner: Owner | undefined = root;
   while (owner) {
     if (!owner.ended) {
       owner.ended = true;
-      owner.values = undefined;
+      if (!preserve) owner.values = undefined;
       resetPath = reset && !owner.priorWrite;
       if (resetPath) owner.comparisons = undefined;
       if (owner.parents) {
@@ -2995,7 +3011,7 @@ function retryFailed<T>(
     const value = node.computation();
     if (previous) {
       previous.changedAt = RUNTIME.epoch || -1;
-      if (previous.owner) deferWrite(previous.owner);
+      if (previous.owner) deferRetry(previous.owner);
     }
     commitComputedValue(node, value, reader);
   } catch (error) {

@@ -378,6 +378,9 @@ A detached parent can then validate its cache on the next epoch.
 The runtime retires the previous revision's cache at the next write
 or reset. This lets an already checked reader reuse its fallback within
 the epoch and lets other inputs revoke it without waiting for a read.
+This applies only to the old retry path, including when an intermediate
+reader refreshes first. Reattaching a stable computation after it
+suppressed a write leaves unrelated cached values intact.
 For a derived input the first change determines whether its readers
 can compare against their old results. A reset starts a new epoch, so
 it precedes a retry that succeeds in that same epoch, in either read
