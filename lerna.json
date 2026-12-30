@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/@lerna-lite/cli/schemas/lerna-schema.json",
-  "version": "2.1.0-rc.2",
+  "version": "2.1.0-rc.3",
   "packages": [
     "packages/*"
   ],

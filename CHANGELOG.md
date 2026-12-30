@@ -3,6 +3,19 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.2...v2.1.0-rc.3) (2026-12-30)
+
+### Detached computations
+
+* Destroying an input or its scope releases obsolete cached objects and errors when a computation has no subscribers. Keeping the getter no longer requires reading it to release those entries. The computation stays lazy. Garbage collection determines when memory is reclaimed.
+* A pending write can still make the old value relevant to `equal`. If a reset and a successful retry after an error share a timestamp, the reset takes precedence. A retry's old fallback expires on the next write or reset.
+* Drop stale results after a write from `onDestroy()` even when the last subscription is cancelled inside `batch()`. Keep results belonging to other readers.
+* Store ordinary numeric results directly while preserving `Object.is` semantics for signed zero and NaN.
+
+### React compatibility
+
+* Require React 18 or later in `@nrgyjs/ditox-react` to match its existing dependency on `@nrgyjs/react`. Install the Nrgy packages together when testing a release candidate.
+
 # [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.1...v2.1.0-rc.2) (2026-12-29)
 
 ### Bug Fixes

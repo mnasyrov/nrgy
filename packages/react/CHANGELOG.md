@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.2...v2.1.0-rc.3) (2026-12-30)
+
+Version alignment with Nrgy 2.1.0-rc.3. The integration code is unchanged from RC2.
+
 # [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.1...v2.1.0-rc.2) (2026-12-29)
 
 **Note:** Version bump only for package @nrgyjs/react
