@@ -13,6 +13,8 @@ creation through `@nrgyjs/react`.
 
 ## Package Installation
 
+This package requires React 18 or later, like `@nrgyjs/react`.
+
 ```bash
 npm install @nrgyjs/core @nrgyjs/ditox @nrgyjs/react @nrgyjs/ditox-react ditox ditox-react react
 ```

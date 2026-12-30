@@ -13,6 +13,8 @@ view-model Nrgy с контейнером зависимостей `ditox-react`
 
 ## Установка пакета
 
+Как и для `@nrgyjs/react`, требуется React 18 или новее.
+
 ```bash
 npm install @nrgyjs/core @nrgyjs/ditox @nrgyjs/react @nrgyjs/ditox-react ditox ditox-react react
 ```
