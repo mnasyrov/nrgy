@@ -68,6 +68,15 @@ A valid result can therefore survive teardown. If a reset and a successful
 retry after an error have the same revision timestamp, the reset takes
 precedence. Do not rely on the old object's identity in that case.
 
+### Upgrading from a release candidate
+
+No application changes are needed. When the last subscriber leaves a
+linear chain of computations returning objects or functions, RC4 can
+share cache storage across the chain. Unsubscribing does not evaluate
+the computations. If another subscriber still reads an intermediate
+value, that part of the chain stays active. Destroying the source or
+its scope still releases obsolete cached results as described above.
+
 If you tested 2.1.0-rc.0, replace `count.get()` with `count()`.
 Pass `count` directly when a callback needs to read the value.
 

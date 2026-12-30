@@ -124,6 +124,11 @@ teardown through `scope.destroy()`. No extra read or registration is needed.
 A custom `equal` may still need an earlier value after a pending write.
 Your own references to returned values keep them alive.
 
+After the last effect unsubscribes, a chain of computations can share
+cache storage without running user code. A computation with another
+subscriber stays active. You can read the same getters again or subscribe
+to them later.
+
 ## Named updates
 
 Use `withUpdates(source, actions)` or `source.withUpdates(actions)`. Both return
