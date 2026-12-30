@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
+
+### Computed chains
+
+* Reduce the work and memory needed when the last subscriber leaves a linear chain of object or function results. Eligible computations share cache storage on the source atom. Detaching the chain does not run user computations.
+* Skip unnecessary cache operations for numeric intermediate results. Keep the existing behavior for shared readers, pending changes, custom equality, errors and teardown.
+* No public API changes or migration steps from RC3.
+
 # [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.2...v2.1.0-rc.3) (2026-12-30)
 
 ### Detached computations
