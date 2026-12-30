@@ -14,6 +14,123 @@ import {
 import type { Atom } from './types';
 
 const nodeOf = <T>(b: Atom<T>) => getAtomNode(b) as ComputedNode<T>;
+
+describe('Last unsubscribe from an object chain', () => {
+  it('shares keys only for identical results and restores the middle independently', () => {
+    const a = atom({ n: 1 });
+    const first = compute(() => a());
+    const middle = compute(() => ({ n: first().n }));
+    const pass = compute(() => middle());
+    const end = compute(() => ({ n: pass().n }));
+    const h = syncEffect(end, () => {});
+    const m = middle();
+    const v = end();
+    h.destroy();
+
+    const table = getAtomNode(a).revision!.linear!;
+    expect(nodeOf(first).cache!.owner).toBe(getAtomNode(a).revision!.owner);
+    expect(nodeOf(middle).cache!.owner).toBe(table);
+    expect(nodeOf(pass).cache).toBe(nodeOf(middle).cache);
+    expect(nodeOf(end).cache!.owner).toBe(table);
+    expect(nodeOf(end).cache).not.toBe(nodeOf(pass).cache);
+    const mid = syncEffect(middle, () => {});
+    expect(middle()).toBe(m);
+    expect(pass()).toBe(m);
+    expect(end()).toBe(v);
+    mid.destroy();
+    const again = syncEffect(end, () => {});
+    expect(end()).toBe(v);
+    again.destroy();
+    a.destroy();
+    expect(table.values).toBeUndefined();
+    expect(end()).not.toBe(v);
+    expect(pass()).toBe(middle());
+  });
+
+  it('keeps distinct objects lazy and revokes all keys on a write', () => {
+    const a = atom({ n: 0 });
+    let calls = 0;
+    const nodes: Atom<{ n: number }>[] = [];
+    let end: Atom<{ n: number }> = a;
+    for (let i = 0; i < 12; i++) {
+      const prev = end;
+      end = compute(() => {
+        calls++;
+        return { n: prev().n + 1 };
+      });
+      nodes.push(end);
+    }
+    const h = syncEffect(end, () => {});
+    const saved = nodes.map((read) => read());
+    h.destroy();
+    for (const [i, read] of nodes.entries()) {
+      expect(read()).toBe(saved[i]);
+      expect(nodeOf(read).value).toBeUndefined();
+      expect(nodeOf(read).revision?.owner).toBeUndefined();
+    }
+    const entries = nodes.map((read) => nodeOf(read).cache!);
+    expect(new Set(entries).size).toBe(12);
+    a.set({ n: 4 });
+    expect(entries.every((e) => !e.owner.values)).toBe(true);
+    expect(calls).toBe(12);
+    expect(end().n).toBe(16);
+    expect(calls).toBe(24);
+  });
+
+  it('leaves a shared input live and preserves the queued update', () => {
+    const a = atom({ n: 1 });
+    const first = compute(() => a());
+    const mid = compute(() => first());
+    const end = compute(() => mid());
+    const seen: number[] = [];
+    const one = syncEffect(mid, (v) => seen.push(v.n));
+    const two = syncEffect(end, () => {});
+    two.destroy();
+    expect(nodeOf(mid).observerRefs!.live).toBe(1);
+    a.set({ n: 2 });
+    expect(seen).toEqual([1, 2]);
+    one.destroy();
+    const last = syncEffect(end, (v) => seen.push(v.n));
+    batch(() => {
+      a.set({ n: 3 });
+      last.destroy();
+    });
+    expect(seen).toEqual([1, 2, 2]);
+    expect(end()).toBe(a());
+  });
+
+  it('honors an intermediate comparator on cancellation before a reset', () => {
+    const a = atom({ n: 1 });
+    const b = compute(() => a());
+    const mid = compute(() => ({ n: b().n }), { equal: () => true });
+    const end = compute(() => mid());
+    const h = syncEffect(end, () => {});
+    const initial = end();
+    h.destroy();
+    a.set({ n: 2 });
+    expect(end()).toBe(initial);
+    a.destroy();
+    expect(end()).not.toBe(initial);
+    expect(end().n).toBe(2);
+  });
+
+  it('allows an earlier teardown callback to read across a reactivated middle', () => {
+    const a = atom({ n: 1 });
+    const mid = compute(() => ({ n: a().n }));
+    const pass = compute(() => mid());
+    const end = compute(() => ({ n: pass().n }));
+    const seen: unknown[] = [];
+    syncEffect(a, () => {}, { onDestroy: () => seen.push(end()) });
+    const h = syncEffect(end, () => {});
+    const initial = end();
+    h.destroy();
+    syncEffect(pass, () => {});
+    a.destroy();
+    expect(seen[0]).toBe(initial);
+    expect(end()).not.toBe(initial);
+  });
+});
+
 describe('Detached ownership by input revision', () => {
   it('leaves no payload on the getter, including after final unsubscribe', () => {
     const s = createScope(),

@@ -346,6 +346,15 @@ function disconnect(ref: ObserverRef): void {
 }
 
 function releaseRoot(root: ComputedNode<any>): void {
+  if (
+    !teardownDepth &&
+    root.reads === 1 &&
+    root.dependencies.length === 1 &&
+    'dependencies' in root.dependencies[0].source &&
+    !scalar(root.value) &&
+    releaseChain(root)
+  )
+    return;
   const first = root;
   // An unshared chain needs neither a pending stack nor a branch scan.
   // Stop when detach finds another reader. Branches and unread tails
@@ -365,6 +374,68 @@ function releaseRoot(root: ComputedNode<any>): void {
   }
   updateUpstream(root, false);
   if (first !== root) park(first);
+}
+
+// A chain with no other readers is already on its way to becoming
+// detached. Parking an intermediate node before unlinking the next
+// one would treat that next node as a live checkpoint. Check the
+// entire path before changing any edge so the usual walk can take over.
+function releaseChain(first: ComputedNode<any>): boolean {
+  let last = first;
+  for (;;) {
+    if (
+      last.dependencies.length !== 1 ||
+      last.reads !== 1 ||
+      last.status > COMPUTED_STATUS_STABLE ||
+      last.valueState !== COMPUTED_VALUE_SET ||
+      last.equal ||
+      last.cache ||
+      last.revision?.owner ||
+      scalar(last.value)
+    )
+      return false;
+    const ref = last.dependencies[0];
+    const source = ref.source;
+    const revision = ref.revision;
+    if (
+      !revision ||
+      revision.changedAt ||
+      revision.teardownErrorVersion ||
+      source.revision !== revision ||
+      ref.index < 0 ||
+      source.observerRefs?.items[ref.index] !== ref
+    )
+      return false;
+    if ('state' in source) break;
+    if (source.observerRefs.live !== 1) return false;
+    last = source;
+  }
+
+  // As in linearOwner, the atom revokes the indirect entries only after
+  // live teardown callbacks. Its direct reader uses the ordinary table.
+  const origin = last.dependencies[0].revision!;
+  const owner = (origin.linear ??= {});
+  const values = (owner.values ??= new WeakMap());
+  let node = first;
+  let previous: unknown;
+  let entry: Entry | undefined;
+  while (node !== last) {
+    const next = detach(node.dependencies[0])!;
+    node.status = COMPUTED_STATUS_STABLE;
+    // Equal references in this immutable revision expire together.
+    if (!entry || previous !== node.value) {
+      entry = { owner, last: true };
+      values.set(entry, node.value);
+      previous = node.value;
+    }
+    node.cache = entry;
+    node.value = undefined;
+    node = next;
+  }
+  detach(last.dependencies[0]);
+  last.status = COMPUTED_STATUS_STABLE;
+  park(last);
+  return true;
 }
 
 // A long chain can have been cached one node at a time before subscription.

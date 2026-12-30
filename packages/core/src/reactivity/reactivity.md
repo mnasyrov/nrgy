@@ -623,6 +623,15 @@ input can use a separate table on its root. The runtime clears that table
 after visiting active observers and before calling the atom's own teardown
 handler. Earlier callbacks can still read a live intermediate.
 
+On the last unsubscribe from a chain of object or function results, the
+runtime checks the path to the atom before removing any edge. With current
+single inputs, default comparison, no other readers of the computations
+and no intermediate cache owners, the indirect readers use the atom's
+linear table. Adjacent identical references can use one key because the
+entries expire together. The direct reader keeps the ordinary table.
+Branches, pending changes, errors, custom comparisons and teardown use
+the general walk. Neither path evaluates the computations on detach.
+
 A custom equality predicate may need the previous object after a write.
 On multiple inputs, a detached getter can reuse a private weak table.
 Every current input can revoke this table when reset. A write removes
