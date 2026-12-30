@@ -118,6 +118,12 @@ callback reads a computation and then changes the atom, the next read
 of that computation takes the change into account. After `destroy()`
 returns, the atom ignores further writes.
 
+If a computation has no subscribers, destroying its input can release a
+stale cached object or error even while you keep the getter. This includes
+teardown through `scope.destroy()`. No extra read or registration is needed.
+A custom `equal` may still need an earlier value after a pending write.
+Your own references to returned values keep them alive.
+
 ## Named updates
 
 Use `withUpdates(source, actions)` or `source.withUpdates(actions)`. Both return

@@ -47,9 +47,26 @@ counter.destroy();
    Cleanup also continues when a disposer fails.
 4. **Teardown.** After `destroy()` completes, core skips updater functions
    and named actions. The `onDestroy()` handler can still write during
-   teardown in 2.1. If your application keeps a computation after
-   `scope.destroy()`, its last value may stay in memory until the next read.
-   Release references to unused computations along with their owner.
+   teardown in 2.1. A later read sees the final write.
+
+### Keeping a computation after teardown
+
+In RC2, keeping a computation without subscribers could keep its old
+buffer alive until the next read. Starting with RC3, destroying an input
+directly or through its scope releases obsolete cached objects and errors
+even if the application keeps the getter. No extra `scope.add()` or read is
+needed. The computation stays lazy.
+
+For example, if a computation derives a large preview from a scoped atom,
+you can keep the preview getter after `scope.destroy()`. The runtime drops
+the obsolete cached preview without calculating a new one. References to
+the preview held by your code still keep it alive. Garbage collection
+determines when the memory is reclaimed.
+
+An earlier write can require the old object for a custom `equal` comparison.
+A valid result can therefore survive teardown. If a reset and a successful
+retry after an error have the same revision timestamp, the reset takes
+precedence. Do not rely on the old object's identity in that case.
 
 If you tested 2.1.0-rc.0, replace `count.get()` with `count()`.
 Pass `count` directly when a callback needs to read the value.
