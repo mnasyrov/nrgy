@@ -13,7 +13,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * Release obsolete cached objects and errors in unsubscribed computations when an input or its scope is destroyed. No additional `scope.add()` or read is necessary. A previous value needed by `equal` can survive.
 * Reduce the cost of unsubscribing from a linear chain of object or function results by sharing storage on the source atom. The last unsubscribe does not trigger a recomputation.
 
-# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
+# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/commit/e73145b6ba5069e91075e07e6d45a7094bd3d395) (2026-12-30)
 
 ### Computed chains
 
@@ -21,7 +21,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * Skip unnecessary cache operations for numeric intermediate results. Keep the existing behavior for shared readers, pending changes, custom equality, errors and teardown.
 * No public API changes or migration steps from RC3.
 
-# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.2...v2.1.0-rc.3) (2026-12-30)
+# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/commit/bc8d3938f44700cd53dc78a9c3d1a7b729214367) (2026-12-30)
 
 ### Detached computations
 
@@ -30,7 +30,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * Drop stale results after a write from `onDestroy()` even when the last subscription is cancelled inside `batch()`. Keep results belonging to other readers.
 * Store ordinary numeric results directly while preserving `Object.is` semantics for signed zero and NaN.
 
-# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.1...v2.1.0-rc.2) (2026-12-29)
+# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/commit/7105660d6105e42825f7925cf0ededf307eb9fb5) (2026-12-29)
 
 ### Bug Fixes
 
@@ -38,7 +38,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * **core:** reflect writes made in an atom’s `onDestroy()` on the next read of a cached computation ([1fb7780](https://github.com/mnasyrov/nrgy/commit/1fb7780ae1176f861defcabb1230ce7f0b696ad9))
 * **core:** keep pending computations connected to live inputs during `batch` and cancel a write if its comparator destroys the atom ([fb6133b](https://github.com/mnasyrov/nrgy/commit/fb6133b23a3cc49f7a6a4d0762c2275133f01c12))
 
-# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.0...v2.1.0-rc.1) (2026-12-29)
+# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/commit/9a087107605d14cb5639e8e9aad9914fd100ee58) (2026-12-29)
 
 ### Atoms and named updates
 
@@ -57,7 +57,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * When testing this prerelease, upgrade the Nrgy integrations together with core. Peer ranges in the 2.0.0 integrations exclude prerelease versions of core.
 * Pending notifications and cleanup continue after errors. Avoid relying on the relative order of independent computed branches. A direct subscriber added inside a batch keeps its subscription position on subsequent writes.
 
-# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0-rc.0) (2026-12-28)
+# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/commit/b8a385bd750d6c411c47e5c8017918991334e4bb) (2026-12-28)
 
 ### Features
 

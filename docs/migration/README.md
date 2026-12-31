@@ -30,11 +30,10 @@ counter.destroy();
 
 ### What to check in your application
 
-1. **Dependencies.** When testing a prerelease, upgrade every `@nrgyjs/*`
-   package you use to the same candidate. The 2.0.0 integrations exclude
-   prerelease versions of core from their peer ranges. Check
-   `npm ls @nrgyjs/core`. Atoms, computations and effects in one graph must
-   use a single physical copy of core.
+1. **Dependencies.** You can upgrade `@nrgyjs/core` to 2.1.0 while keeping
+   the 2.0.0 integrations. Run `npm ls @nrgyjs/core` and check that the atoms,
+   computations and effects in each graph use a single copy of core.
+   Both `@nrgyjs/react` and `@nrgyjs/ditox-react` require React 18 or later.
 2. **Pure computations.** A `compute` callback can be skipped when its
    inputs keep their values. Move writes and external actions into handlers
    or effects. `runAsUntracked` disables dependency tracking. A write to a
@@ -67,14 +66,19 @@ A valid result can therefore survive teardown. If a reset and a successful
 retry after an error have the same revision timestamp, the reset takes
 precedence. Do not rely on the old object's identity in that case.
 
+When the last subscriber leaves a linear chain of computations that return
+objects or functions, the chain can share cache storage on the source atom.
+Unsubscribing does not trigger recomputation. If another subscriber still
+reads an intermediate value, that part of the chain stays active.
+
 ### Upgrading from a release candidate
 
-If you used RC4, no application changes are needed. When the last subscriber
-leaves a linear chain of computations returning objects or functions, 2.1 can
-share cache storage across the chain. Unsubscribing does not evaluate
-the computations. If another subscriber still reads an intermediate
-value, that part of the chain stays active. Destroying the source or
-its scope still releases obsolete cached results as described above.
+If you used RC4, upgrade the `@nrgyjs/*` packages you use to 2.1.0.
+No application code changes are needed.
+
+To test a release candidate, use the same candidate version for all
+`@nrgyjs/*` packages in your application. The 2.0.0 integrations exclude
+prerelease versions of core from their peer ranges.
 
 If you tested 2.1.0-rc.0, replace `count.get()` with `count()`.
 Pass `count` directly when a callback needs to read the value.

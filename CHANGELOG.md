@@ -9,9 +9,10 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * Reuse unchanged dependencies. Computations downstream of an unchanged intermediate result can skip work. Keep `compute` callbacks pure. A write to a live atom from `compute` raises `AtomUpdateError` even inside `runAsUntracked`.
 * Fix stale reads when `onDestroy()` reads a computation and then writes to its atom. Pending notifications and cleanup continue after an error. Make ordering explicit when independent subscribers need to coordinate.
 * Destroying an input or its scope releases obsolete cached results of unsubscribed computations, even while the application holds the getter. Recalculation stays lazy. A custom `equal` comparison can still require the previous value.
+* Reduce the time and memory needed when the last subscriber leaves a linear chain of computations that return objects or functions. The chain can share cache storage on the source atom. Unsubscribing does not trigger recomputation.
 * Align the React requirement of `@nrgyjs/ditox-react` with `@nrgyjs/react` at React 18 or later. Keep one copy of `@nrgyjs/core` per reactive graph.
 
-# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
+# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/commit/e73145b6ba5069e91075e07e6d45a7094bd3d395) (2026-12-30)
 
 ### Computed chains
 
@@ -19,7 +20,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * Skip unnecessary cache operations for numeric intermediate results. Keep the existing behavior for shared readers, pending changes, custom equality, errors and teardown.
 * No public API changes or migration steps from RC3.
 
-# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.2...v2.1.0-rc.3) (2026-12-30)
+# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/commit/bc8d3938f44700cd53dc78a9c3d1a7b729214367) (2026-12-30)
 
 ### Detached computations
 
@@ -32,7 +33,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 * Require React 18 or later in `@nrgyjs/ditox-react` to match its existing dependency on `@nrgyjs/react`. Install the Nrgy packages together when testing a release candidate.
 
-# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.1...v2.1.0-rc.2) (2026-12-29)
+# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/commit/7105660d6105e42825f7925cf0ededf307eb9fb5) (2026-12-29)
 
 ### Bug Fixes
 
@@ -45,7 +46,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 * Explain the 2.0 to 2.1 upgrade, independent subscriber order and reading a computation during teardown.
 
-# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.0...v2.1.0-rc.1) (2026-12-29)
+# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/commit/9a087107605d14cb5639e8e9aad9914fd100ee58) (2026-12-29)
 
 ### Atoms and named updates
 
@@ -64,7 +65,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 * When testing this prerelease, upgrade the Nrgy integrations together with core. Peer ranges in the 2.0.0 integrations exclude prerelease versions of core.
 * Pending notifications and cleanup continue after errors. Avoid relying on the relative order of independent computed branches. A direct subscriber added inside a batch keeps its subscription position on subsequent writes.
 
-# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0-rc.0) (2026-12-28)
+# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/commit/b8a385bd750d6c411c47e5c8017918991334e4bb) (2026-12-28)
 
 ### Features
 

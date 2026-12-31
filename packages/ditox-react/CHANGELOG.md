@@ -7,25 +7,25 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 * Declare React 18 or later to match the required `@nrgyjs/react` package. The combined installation already required React 18 in 2.0. The extension API is unchanged.
 
-# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
+# [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/commit/e73145b6ba5069e91075e07e6d45a7094bd3d395) (2026-12-30)
 
 Version alignment with Nrgy 2.1.0-rc.4. The integration code is unchanged from RC3.
 
-# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.2...v2.1.0-rc.3) (2026-12-30)
+# [2.1.0-rc.3](https://github.com/mnasyrov/nrgy/commit/bc8d3938f44700cd53dc78a9c3d1a7b729214367) (2026-12-30)
 
 ### React compatibility
 
 * Require React 18 or later in `@nrgyjs/ditox-react` to match its existing dependency on `@nrgyjs/react`. Install the Nrgy packages together when testing a release candidate.
 
-# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.1...v2.1.0-rc.2) (2026-12-29)
+# [2.1.0-rc.2](https://github.com/mnasyrov/nrgy/commit/7105660d6105e42825f7925cf0ededf307eb9fb5) (2026-12-29)
 
 **Note:** Version bump only for package @nrgyjs/ditox-react
 
-# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.0...v2.1.0-rc.1) (2026-12-29)
+# [2.1.0-rc.1](https://github.com/mnasyrov/nrgy/commit/9a087107605d14cb5639e8e9aad9914fd100ee58) (2026-12-29)
 
 **Note:** Version bump only for package @nrgyjs/ditox-react
 
-# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0-rc.0) (2026-12-28)
+# [2.1.0-rc.0](https://github.com/mnasyrov/nrgy/commit/b8a385bd750d6c411c47e5c8017918991334e4bb) (2026-12-28)
 
 Accept the 2.1.0 release candidates of the Nrgy peer packages alongside stable 2.x versions.
 
