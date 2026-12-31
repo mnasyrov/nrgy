@@ -1,6 +1,6 @@
 {
   "name": "@nrgyjs/ditox",
-  "version": "2.1.0-rc.4",
+  "version": "2.1.0",
   "description": "The library for reactive programming with MVC/MVVM patterns",
   "license": "MIT",
   "publishConfig": {
@@ -29,7 +29,7 @@
     "./package.json": "./package.json"
   },
   "peerDependencies": {
-    "@nrgyjs/core": "^2.0.0 || ^2.1.0-rc.0",
+    "@nrgyjs/core": "^2.0.0",
     "ditox": ">=2.2 || >=3"
   }
 }

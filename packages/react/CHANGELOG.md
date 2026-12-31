@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0) (2026-12-31)
+
+* Existing hooks and components work with the 2.1 core. React 18 remains the minimum. Use one copy of `@nrgyjs/core` for components and controllers in the same reactive graph.
+
 # [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
 
 Version alignment with Nrgy 2.1.0-rc.4. The integration code is unchanged from RC3.

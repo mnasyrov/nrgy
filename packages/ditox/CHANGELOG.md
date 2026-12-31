@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0) (2026-12-31)
+
+* The dependency injection integration keeps its 2.0 API. Use the same `@nrgyjs/core` instance for injected services and their controllers.
+
 # [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
 
 Version alignment with Nrgy 2.1.0-rc.4. The integration code is unchanged from RC3.

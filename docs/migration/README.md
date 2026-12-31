@@ -51,9 +51,8 @@ counter.destroy();
 
 ### Keeping a computation after teardown
 
-In RC2, keeping a computation without subscribers could keep its old
-buffer alive until the next read. Starting with RC3, destroying an input
-directly or through its scope releases obsolete cached objects and errors
+In 2.1, destroying an input directly or through its scope releases
+obsolete cached objects and errors in unsubscribed computations
 even if the application keeps the getter. No extra `scope.add()` or read is
 needed. The computation stays lazy.
 
@@ -70,8 +69,8 @@ precedence. Do not rely on the old object's identity in that case.
 
 ### Upgrading from a release candidate
 
-No application changes are needed. When the last subscriber leaves a
-linear chain of computations returning objects or functions, RC4 can
+If you used RC4, no application changes are needed. When the last subscriber
+leaves a linear chain of computations returning objects or functions, 2.1 can
 share cache storage across the chain. Unsubscribing does not evaluate
 the computations. If another subscriber still reads an intermediate
 value, that part of the chain stays active. Destroying the source or
@@ -91,8 +90,8 @@ hierarchy. Callback order does not express that priority, even outside
 
 ### Reading during teardown
 
-In RC1 the final call to `doubled()` below could still return `2`. Starting
-with RC2 it reflects the write inside `onDestroy()`. Reading the value later
+In 2.0 the final call to `doubled()` below could still return `2`. In
+2.1 it reflects the write inside `onDestroy()`. Reading the value later
 does not restore subscriptions removed by the destruction.
 
 ```ts

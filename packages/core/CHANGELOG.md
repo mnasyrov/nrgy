@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0) (2026-12-31)
+
+* Use `withUpdates(source, actions)` or the existing `source.withUpdates(actions)` to create a callable view. Destroying that view also destroys its source. Detached methods continue to work.
+* Reuse input positions across runs and skip eligible downstream evaluations when an intermediate value stays equal. Explicit reads inside `batch()` still observe writes made earlier in the batch.
+* Reject writes to live atoms during `compute()` before calling the updater, including inside `runAsUntracked()`. Move writes to actions or effects.
+* Preserve writes made during `onDestroy()` for subsequent reads, including reads through a cached computation. Skip updater functions after teardown and discard a pending write if the comparator destroys its atom.
+* Continue pending synchronous notifications and cleanup after errors. Independent branches can be notified in a different order after the set of dependencies changes.
+* Release obsolete cached objects and errors in unsubscribed computations when an input or its scope is destroyed. No additional `scope.add()` or read is necessary. A previous value needed by `equal` can survive.
+* Reduce the cost of unsubscribing from a linear chain of object or function results by sharing storage on the source atom. The last unsubscribe does not trigger a recomputation.
+
 # [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
 
 ### Computed chains

@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [2.1.0](https://github.com/mnasyrov/nrgy/compare/v2.0.0...v2.1.0) (2026-12-31)
+
+* Add `withUpdates(source, actions)` to `@nrgyjs/core`. The existing `source.withUpdates(actions)` method and `source()` reads continue to work. Both ways of defining actions share the source's value and lifetime.
+* Reuse unchanged dependencies. Computations downstream of an unchanged intermediate result can skip work. Keep `compute` callbacks pure. A write to a live atom from `compute` raises `AtomUpdateError` even inside `runAsUntracked`.
+* Fix stale reads when `onDestroy()` reads a computation and then writes to its atom. Pending notifications and cleanup continue after an error. Make ordering explicit when independent subscribers need to coordinate.
+* Destroying an input or its scope releases obsolete cached results of unsubscribed computations, even while the application holds the getter. Recalculation stays lazy. A custom `equal` comparison can still require the previous value.
+* Align the React requirement of `@nrgyjs/ditox-react` with `@nrgyjs/react` at React 18 or later. Keep one copy of `@nrgyjs/core` per reactive graph.
+
 # [2.1.0-rc.4](https://github.com/mnasyrov/nrgy/compare/v2.1.0-rc.3...v2.1.0-rc.4) (2026-12-30)
 
 ### Computed chains

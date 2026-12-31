@@ -1,6 +1,6 @@
 {
   "name": "@nrgyjs/core",
-  "version": "2.1.0-rc.4",
+  "version": "2.1.0",
   "description": "The library for reactive programming with MVC/MVVM patterns",
   "license": "MIT",
   "publishConfig": {
