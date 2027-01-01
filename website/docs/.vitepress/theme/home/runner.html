@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<script>
+  // This opaque frame only brokers a disposable worker, never runs editor code.
+  addEventListener('message', ({ data, source, ports }) => {
+    if (source !== parent || !ports[0]) return;
+    const port = ports[0];
+    const moduleUrl = code => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const core = moduleUrl(data.core);
+    const program = moduleUrl(data.code.replace(
+      /(\bfrom\s*|\bimport\s*\(?\s*)(['"])@nrgyjs\/core\2/g,
+      (_, prefix) => prefix + JSON.stringify(core)
+    ));
+    const start = moduleUrl('(' + run.toString() + ')(' + JSON.stringify(program) + ')');
+    // Start a classic worker on the frame's opaque origin, then import ESM inside it.
+    const worker = new Worker(start);
+    const stop = result => {
+      worker.terminate();
+      for (const url of [program, core, start]) URL.revokeObjectURL(url);
+      port.postMessage(result);
+    };
+    worker.onmessage = e => stop(e.data);
+    worker.onerror = e => stop({ error: e.message || 'Worker error' });
+    port.onmessage = () => worker.terminate();
+  }, { once: true });
+
+  async function run(program) {
+    const lines = [];
+    const show = value => {
+      if (value && typeof value === 'object') {
+        try { return JSON.stringify(value); } catch {}
+      }
+      return String(value);
+    };
+    console.log = console.info = console.warn = console.error = (...args) => {
+      if (lines.length < 30) lines.push(args.map(show).join(' ').slice(0, 300));
+    };
+    try {
+      await import(program);
+      postMessage({ lines });
+    } catch (err) {
+      postMessage({ error: String(err).slice(0, 500) });
+    }
+  }
+</script>

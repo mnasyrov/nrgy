@@ -1,4 +1,5 @@
 ---
+description: Review the benchmark setup, download the measurements and reproduce the calculations and memory checks for Nrgy 2.1 and 2.0.
 aside: false
 ---
 

@@ -8,12 +8,14 @@
     "prepare": "node ./scripts/generate-content.mjs",
     "dev": "npm run prepare && vitepress dev docs",
     "build": "npm run prepare && vitepress build docs",
+    "test": "node --test scripts/verify-site.mjs",
     "preview": "vitepress preview docs"
   },
   "devDependencies": {
     "vitepress": "1.6.4"
   },
   "dependencies": {
+    "@nrgyjs/core": "2.1.0",
     "mermaid": "11.13.0"
   }
 }

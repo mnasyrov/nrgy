@@ -5,7 +5,9 @@
 Nrgy.js — это TypeScript-first набор пакетов для реактивного состояния,
 эффектов и построения архитектуры приложений в стиле MVC/MVVM.
 
-[![licence](https://img.shields.io/github/license/mnasyrov/nrgy.svg)](https://github.com/mnasyrov/nrgy/blob/master/LICENSE)
+[Сайт и документация](https://nrgy.js.org/ru/?utm_source=github&utm_medium=readme) · [Benchmarks](https://nrgy.js.org/ru/content/docs/benchmarks/README?utm_source=github&utm_medium=readme)
+
+[![licence](https://img.shields.io/github/license/mnasyrov/nrgy.svg)](https://github.com/mnasyrov/nrgy/blob/main/LICENSE)
 [![Coverage Status](https://coveralls.io/repos/github/mnasyrov/nrgy/badge.svg?branch=main)](https://coveralls.io/github/mnasyrov/nrgy?branch=main)
 
 ## Описание проекта

@@ -1,9 +1,19 @@
+---
+description: Установите @nrgyjs/core, запустите счётчик, вычислите значение через compute и подключите контроллер к компоненту React.
+---
+
 # Быстрый старт
 
-## Назначение
+## Установка
 
-Этот гайд показывает Nrgy.js через один маленький реактивный пример и один
-маленький пример с контроллером.
+Для первых двух примеров достаточно ядра. Выполните команду в папке проекта.
+
+```sh
+npm install @nrgyjs/core
+```
+
+Сохраните первый пример в файле `counter.mjs` и запустите его командой
+`node counter.mjs`. Можно также изменить код и выполнить его на этой странице.
 
 ## Ментальная модель
 
@@ -17,27 +27,26 @@
 
 ## Первый реактивный пример
 
-```ts
-import { atom, compute, effect } from '@nrgyjs/core';
+```js [counter.mjs]
+import { atom, compute, syncEffect } from '@nrgyjs/core';
 
-const count = atom(0, { label: 'count' });
-const doubled = compute(() => count() * 2, { label: 'doubled' });
-
-const subscription = effect(doubled, (value) => {
-  console.log('Doubled value:', value);
-});
+const count = atom(0);
+const doubled = compute(() => count() * 2);
+const sub = syncEffect(doubled, value => console.log(value));
 
 count.set(1);
 count.set(2);
-
-subscription.destroy();
+sub.destroy();
 ```
 
-Что здесь происходит:
+В консоли последовательно появятся **0**, **2** и **4**. Функция `atom`
+хранит счётчик, а `compute` возвращает его удвоенное значение. `syncEffect`
+сразу передаёт начальное значение обработчику и вызывает его после каждой
+записи. В конце `sub.destroy()` отменяет подписку.
 
-- `atom()` создаёт изменяемое реактивное состояние.
-- `compute()` выводит производное значение.
-- `effect()` реагирует на изменения и умеет освобождаться.
+Обычный `effect` вызывает обработчик асинхронно. Если сразу уничтожить
+подписку, обработчик не успеет выполниться. Оставьте подписку активной
+до завершения работы или используйте `syncEffect` для синхронной доставки.
 
 ## Первый пример контроллера
 
@@ -64,13 +73,20 @@ console.log(controller.state.count());
 controller.destroy();
 ```
 
-Что это добавляет:
+После вызова `increase()` в консоли появится **1**.
 
 - `scope` владеет ресурсами, созданными логикой контроллера.
 - Контроллер наружу отдаёт контракт, а не UI-специфичное состояние.
-- `destroy()` делает lifecycle явной частью API.
+- `destroy()` освобождает ресурсы контроллера.
 
 ## Использование в React
+
+В проекте на React 18 или новее установите интеграцию и используйте
+`CounterController` из предыдущего примера.
+
+```sh
+npm install @nrgyjs/react
+```
 
 ```tsx
 import React from 'react';
@@ -93,5 +109,5 @@ function CounterScreen() {
 1. Освоить примитивы из [Core](./core/README.ru.md).
 2. Понять [Архитектуру](./architecture/README.ru.md).
 3. Перейти к [MVVM и Controllers](./mvvm/README.ru.md).
-4. Для production-кода использовать [Интеграции](./integrations/README.ru.md)
+4. Для приложения использовать [Интеграции](./integrations/README.ru.md)
    и [Рецепты](./recipes/README.ru.md).

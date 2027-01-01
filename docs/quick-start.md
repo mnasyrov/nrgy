@@ -1,9 +1,19 @@
+---
+description: Install @nrgyjs/core, edit a live counter, derive values with compute and connect a controller to a React component.
+---
+
 # Quick Start
 
-## Purpose
+## Installation
 
-This guide introduces Nrgy.js through one small reactive example and one small
- controller example.
+The first two examples need only the core package. Run this in your project directory.
+
+```sh
+npm install @nrgyjs/core
+```
+
+Save the first example as `counter.mjs` and run `node counter.mjs`.
+You can also edit and run it on this page.
 
 ## Mental Model
 
@@ -17,27 +27,25 @@ models on top of it.
 
 ## First Reactive Example
 
-```ts
-import { atom, compute, effect } from '@nrgyjs/core';
+```js [counter.mjs]
+import { atom, compute, syncEffect } from '@nrgyjs/core';
 
-const count = atom(0, { label: 'count' });
-const doubled = compute(() => count() * 2, { label: 'doubled' });
-
-const subscription = effect(doubled, (value) => {
-  console.log('Doubled value:', value);
-});
+const count = atom(0);
+const doubled = compute(() => count() * 2);
+const sub = syncEffect(doubled, value => console.log(value));
 
 count.set(1);
 count.set(2);
-
-subscription.destroy();
+sub.destroy();
 ```
 
-What happens here:
+The console prints **0**, **2**, then **4**. The atom holds the count and
+`compute` doubles it. `syncEffect` delivers the initial value immediately
+and runs after each write. Finally, `sub.destroy()` cancels the subscription.
 
-- `atom()` creates writable reactive state.
-- `compute()` derives a value from atoms.
-- `effect()` reacts to changes and can be disposed.
+The regular `effect` schedules its callback asynchronously. Destroying the
+subscription immediately cancels the pending callback. Keep it alive until
+the work finishes or use `syncEffect` for synchronous delivery.
 
 ## First Controller Example
 
@@ -64,13 +72,20 @@ console.log(controller.state.count());
 controller.destroy();
 ```
 
-What this adds:
+After `increase()` the console prints **1**.
 
 - `scope` owns resources created by controller logic.
-- The controller exposes a public contract instead of UI-specific state.
+- The controller exposes read-only state and two actions to the UI.
 - `destroy()` makes lifecycle explicit.
 
 ## Using It in React
+
+In a React 18 or newer project, install the integration and use the
+`CounterController` from the previous example.
+
+```sh
+npm install @nrgyjs/react
+```
 
 ```tsx
 import React from 'react';

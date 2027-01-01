@@ -1,4 +1,5 @@
 ---
+description: Сравнение Nrgy 2.1 и 2.0 с 16 другими библиотеками. Время выполнения 34 сценариев Stock и Explicit на Mac и Fedora.
 aside: false
 ---
 

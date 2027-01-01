@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import type MarkdownIt from 'markdown-it';
 import { defineConfig } from 'vitepress';
+import { describePage, pageMetadata, siteUrl } from './metadata';
 
 const githubLink = 'https://github.com/mnasyrov/nrgy';
 
@@ -9,6 +10,37 @@ export default defineConfig({
   description:
     'Documentation website for Nrgy.js packages and developer guides.',
   cleanUrls: true,
+  sitemap: { hostname: siteUrl },
+  transformPageData: pageMetadata,
+  themeConfig: {
+    search: {
+      provider: 'local',
+      options: {
+        locales: {
+          ru: {
+            translations: {
+              button: { buttonText: 'Поиск', buttonAriaLabel: 'Поиск' },
+              modal: {
+                displayDetails: 'Показать подробности',
+                noResultsText: 'Ничего не найдено по запросу',
+                resetButtonTitle: 'Очистить запрос',
+                backButtonTitle: 'Закрыть поиск',
+                footer: {
+                  selectText: 'выбрать',
+                  selectKeyAriaLabel: 'Ввод',
+                  navigateText: 'перейти',
+                  navigateUpKeyAriaLabel: 'стрелка вверх',
+                  navigateDownKeyAriaLabel: 'стрелка вниз',
+                  closeText: 'закрыть',
+                  closeKeyAriaLabel: 'Escape',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
   lastUpdated: true,
   markdown: {
     config: configureMarkdown,
@@ -40,7 +72,7 @@ function createThemeConfig(locale: 'en' | 'ru') {
           overview: 'Обзор',
           project: 'Проект',
           documentation: 'Документация',
-          contributing: 'Contributing',
+          contributing: 'Для разработчиков',
           repositoryOverview: 'Обзор репозитория',
           libraries: 'Сравнение библиотек',
           versions: 'Nrgy 2.0 и 2.1',
@@ -62,7 +94,6 @@ function createThemeConfig(locale: 'en' | 'ru') {
           codingStyle: 'Стиль кодирования',
           developmentWorkflow: 'Процесс разработки',
           agentGuide: 'Гайд для агентов',
-          github: 'GitHub',
           languageMenu: 'Язык',
           returnToTop: 'Наверх',
           outlineTitle: 'На странице',
@@ -101,7 +132,6 @@ function createThemeConfig(locale: 'en' | 'ru') {
           codingStyle: 'Coding Style',
           developmentWorkflow: 'Development Workflow',
           agentGuide: 'Agent Guide',
-          github: 'GitHub',
           languageMenu: 'Languages',
           returnToTop: 'Return to top',
           outlineTitle: 'On this page',
@@ -126,7 +156,6 @@ function createThemeConfig(locale: 'en' | 'ru') {
         link: withPrefix(prefix, '/content/docs/benchmarks/README'),
         activeMatch: '^' + prefix + '/content/docs/benchmarks/',
       },
-      { text: labels.github, link: githubLink },
     ],
     sidebar: [
       {
@@ -243,31 +272,6 @@ function createThemeConfig(locale: 'en' | 'ru') {
       },
     ],
     socialLinks: [{ icon: 'github', link: githubLink }],
-    search: {
-      provider: 'local',
-      options: {
-        locales: {
-          root: {
-            translations: {
-              button: {
-                buttonText: locale === 'ru' ? 'Поиск' : 'Search',
-                buttonAriaLabel: locale === 'ru' ? 'Поиск' : 'Search',
-              },
-              modal: {
-                noResultsText:
-                  locale === 'ru' ? 'Ничего не найдено' : 'No results',
-                resetButtonTitle: locale === 'ru' ? 'Очистить' : 'Clear query',
-                footer: {
-                  selectText: locale === 'ru' ? 'выбрать' : 'select',
-                  navigateText: locale === 'ru' ? 'перейти' : 'navigate',
-                  closeText: locale === 'ru' ? 'закрыть' : 'close',
-                },
-              },
-            },
-          },
-        },
-      },
-    },
     outline: {
       level: [2, 3],
       label: labels.outlineTitle,
@@ -288,6 +292,13 @@ function withPrefix(prefix: string, route: string) {
 // The site places translated pages under ru/ and root documents under project/.
 // Resolve links relative to their repository file before mapping to site routes.
 function contentLink(page: string, href: string): string {
+  // Repository links carry a source tag only when the reader leaves GitHub.
+  if (
+    href.startsWith(siteUrl) &&
+    href.endsWith('?utm_source=github&utm_medium=readme')
+  ) {
+    return new URL(href).pathname;
+  }
   const match = /^(ru\/)?content\/(.+)$/.exec(page);
   if (!match || /^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href)) return href;
 
@@ -313,6 +324,7 @@ function contentLink(page: string, href: string): string {
 }
 
 function configureMarkdown(md: MarkdownIt) {
+  md.core.ruler.push('nrgy-description', describePage);
   md.core.ruler.push('nrgy-content-links', ({ tokens, env }) => {
     for (const block of tokens) {
       for (const token of block.children ?? []) {
@@ -328,6 +340,13 @@ function configureMarkdown(md: MarkdownIt) {
 
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
+
+    if (
+      token.info.trim() === 'js [counter.mjs]' &&
+      env.relativePath?.endsWith('/docs/quick-start.md')
+    ) {
+      return '<CodePlayground single />\n';
+    }
 
     if (token.info.trim() !== 'mermaid') {
       return defaultFence

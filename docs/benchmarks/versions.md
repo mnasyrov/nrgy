@@ -1,4 +1,5 @@
 ---
+description: Compare Nrgy 2.1 and 2.0 in milliseconds and percentages for each js-reactivity-benchmark task on macOS and Fedora.
 aside: false
 ---
 

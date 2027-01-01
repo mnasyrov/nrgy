@@ -53,9 +53,23 @@ Run commands from [website/package.json](../../website/package.json):
 
 ```bash
 cd website
+npm ci                # install the site dependencies, including the published core
 npm run dev           # regenerate content + start VitePress dev server
 npm run build         # regenerate content + verify the site builds
 ```
+
+After building, `npm test` in `website` checks the examples, search, sitemap
+and social preview tags. Run `npm run preview` to review both languages.
+
+The homepage and Quick Start share the `counter.mjs` code block in the two
+Quick Start guides. The editor runs JavaScript in a disposable worker inside
+a sandboxed frame. The version badge and examples use the exact
+`@nrgyjs/core` dependency in `website/package.json`. Update it and the website
+lockfile together when switching to a new published release.
+
+Set `description` in a page's front matter for a custom search snippet.
+Otherwise the site uses the first substantial paragraph. Keep both
+language versions at matching paths so their alternate links resolve.
 
 ### When Website Config Must Be Updated
 

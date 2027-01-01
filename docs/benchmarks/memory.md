@@ -1,4 +1,5 @@
 ---
+description: Compare peak RSS, unsubscribe time, memory per atom and retained compute buffers in Nrgy 2.1 and 2.0.
 aside: false
 ---
 

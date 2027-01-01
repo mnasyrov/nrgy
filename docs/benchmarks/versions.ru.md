@@ -1,4 +1,5 @@
 ---
+description: Время работы Nrgy 2.1 и 2.0 по сценариям js-reactivity-benchmark на macOS и Fedora. Разница в миллисекундах и процентах.
 aside: false
 ---
 

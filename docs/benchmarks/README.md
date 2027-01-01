@@ -1,4 +1,5 @@
 ---
+description: Compare Nrgy 2.1 and 2.0 with 16 other libraries across 34 tasks. Explore Stock and Explicit times on Mac and Fedora.
 aside: false
 ---
 

@@ -44,6 +44,10 @@ await writeFile(
 );
 await copyPublicAsset('energy.svg', 'energy.svg');
 await copyPublicAsset('CNAME', 'CNAME');
+await writeFile(
+  path.join(publicRoot, 'robots.txt'),
+  'User-agent: *\nAllow: /\nSitemap: https://nrgy.js.org/sitemap.xml\n',
+);
 
 async function copyProjectFiles() {
   await copyLocalizedMarkdown(

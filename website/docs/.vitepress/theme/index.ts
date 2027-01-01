@@ -68,6 +68,14 @@ const theme = {
   extends: DefaultTheme,
   enhanceApp({ app }: { app: App }) {
     app.component(
+      'NrgyHome',
+      defineAsyncComponent(() => import('./home/NrgyHome.vue')),
+    );
+    app.component(
+      'CodePlayground',
+      defineAsyncComponent(() => import('./home/CodePlayground.vue')),
+    );
+    app.component(
       'BenchmarkResults',
       defineAsyncComponent(() => import('./benchmarks/BenchmarkResults.vue')),
     );
