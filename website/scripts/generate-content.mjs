@@ -10,6 +10,8 @@ import {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { summarize, toCSV } from '../../docs/assets/benchmarks/calculate.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const websiteRoot = path.resolve(scriptDir, '..');
 const repoRoot = path.resolve(websiteRoot, '..');
@@ -31,6 +33,15 @@ await copyProjectFiles();
 await copyDocsMarkdown();
 await copyPackagesMarkdown();
 await copyPublicAsset('docs/assets', 'assets');
+const benchmarks = path.join(publicRoot, 'assets', 'benchmarks');
+const measurements = await readFile(
+  path.join(benchmarks, 'measurements.json'),
+  'utf8',
+);
+await writeFile(
+  path.join(benchmarks, 'results.csv'),
+  toCSV(summarize(JSON.parse(measurements))),
+);
 await copyPublicAsset('energy.svg', 'energy.svg');
 await copyPublicAsset('CNAME', 'CNAME');
 

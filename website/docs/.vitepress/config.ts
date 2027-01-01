@@ -42,6 +42,10 @@ function createThemeConfig(locale: 'en' | 'ru') {
           documentation: 'Документация',
           contributing: 'Contributing',
           repositoryOverview: 'Обзор репозитория',
+          libraries: 'Сравнение библиотек',
+          versions: 'Nrgy 2.0 и 2.1',
+          memory: 'Память и жизненный цикл',
+          method: 'Методика и данные',
           changelog: 'История изменений',
           introduction: 'Введение',
           quickStart: 'Быстрый старт',
@@ -77,6 +81,10 @@ function createThemeConfig(locale: 'en' | 'ru') {
           documentation: 'Documentation',
           contributing: 'Contributing',
           repositoryOverview: 'Repository Overview',
+          libraries: 'Library comparison',
+          versions: 'Nrgy 2.0 vs 2.1',
+          memory: 'Memory and lifecycle',
+          method: 'Method and data',
           changelog: 'Changelog',
           introduction: 'Introduction',
           quickStart: 'Quick Start',
@@ -112,6 +120,11 @@ function createThemeConfig(locale: 'en' | 'ru') {
       {
         text: labels.packages,
         link: withPrefix(prefix, '/content/packages/core/README'),
+      },
+      {
+        text: 'Benchmarks',
+        link: withPrefix(prefix, '/content/docs/benchmarks/README'),
+        activeMatch: '^' + prefix + '/content/docs/benchmarks/',
       },
       { text: labels.github, link: githubLink },
     ],
@@ -158,6 +171,27 @@ function createThemeConfig(locale: 'en' | 'ru') {
           {
             text: labels.faq,
             link: withPrefix(prefix, '/content/docs/faq/README'),
+          },
+        ],
+      },
+      {
+        text: 'Benchmarks',
+        items: [
+          {
+            text: labels.libraries,
+            link: withPrefix(prefix, '/content/docs/benchmarks/README'),
+          },
+          {
+            text: labels.versions,
+            link: withPrefix(prefix, '/content/docs/benchmarks/versions'),
+          },
+          {
+            text: labels.memory,
+            link: withPrefix(prefix, '/content/docs/benchmarks/memory'),
+          },
+          {
+            text: labels.method,
+            link: withPrefix(prefix, '/content/docs/benchmarks/method'),
           },
         ],
       },

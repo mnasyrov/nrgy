@@ -17,6 +17,7 @@ changes back to the repository.
 - [Recipes](./recipes/README.md)
 - [Migration](./migration/README.md)
 - [FAQ](./faq/README.md)
+- [Benchmarks](./benchmarks/README.md)
 - [Russian version](./README.ru.md)
 
 ## Suggested Reading Order

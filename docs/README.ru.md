@@ -17,6 +17,7 @@
 - [Рецепты](./recipes/README.ru.md)
 - [Миграция](./migration/README.ru.md)
 - [FAQ](./faq/README.ru.md)
+- [Benchmarks](./benchmarks/README.ru.md)
 - [English version](./README.md)
 
 ## Рекомендуемый порядок чтения

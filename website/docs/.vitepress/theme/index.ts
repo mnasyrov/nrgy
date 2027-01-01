@@ -1,5 +1,6 @@
 import { inBrowser, onContentUpdated } from 'vitepress';
 import DefaultTheme from 'vitepress/theme';
+import { type App, defineAsyncComponent } from 'vue';
 import './custom.css';
 
 let mermaidModulePromise: Promise<typeof import('mermaid')> | undefined;
@@ -65,6 +66,12 @@ async function renderMermaidDiagrams() {
 
 const theme = {
   extends: DefaultTheme,
+  enhanceApp({ app }: { app: App }) {
+    app.component(
+      'BenchmarkResults',
+      defineAsyncComponent(() => import('./benchmarks/BenchmarkResults.vue')),
+    );
+  },
   setup() {
     onContentUpdated(() => {
       void renderMermaidDiagrams();

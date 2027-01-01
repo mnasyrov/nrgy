@@ -1,0 +1,328 @@
+.bench {
+  --ink: #153b46;
+  --line: var(--vp-c-divider);
+  margin: 24px 0;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.bench .controls,
+.bench .table-head,
+.bench .scale-row {
+  display: flex;
+  gap: 10px 16px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.bench .controls {
+  margin: 22px 0 16px;
+  justify-content: flex-start;
+}
+.bench .switch {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--vp-c-bg-soft);
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+.bench button {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--vp-c-text-2);
+}
+.bench button:hover {
+  color: var(--vp-c-brand-1);
+}
+.bench button:focus-visible,
+.bench .scroll:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+.bench .switch button {
+  padding: 6px 15px;
+  border-radius: 6px;
+}
+.bench .switch [aria-pressed="true"] {
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-bg);
+  box-shadow: var(--vp-shadow-1);
+}
+.bench .hardware {
+  margin-left: auto;
+}
+.bench small,
+.bench .hardware,
+.bench .note {
+  color: var(--vp-c-text-2);
+  font-size: 13px;
+}
+.bench .highlight {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr) 1.25fr;
+  border-radius: 12px;
+  padding: 20px 0;
+  background: var(--vp-c-bg-soft);
+}
+.bench .highlight > div {
+  border-left: 1px solid var(--line);
+  padding: 0 clamp(12px, 1.45vw, 24px);
+  color: var(--vp-c-text-2);
+  font-size: 13px;
+}
+.bench .highlight > div:first-child {
+  border-left: none;
+}
+.bench .metric strong {
+  margin-top: 6px;
+  display: block;
+  color: var(--vp-c-text-1);
+  font-size: clamp(21px, 1.8vw, 28px);
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.bench .metric:first-child strong,
+.bench .metric:first-child small {
+  color: var(--vp-c-brand-1);
+}
+.bench .metric small {
+  letter-spacing: normal;
+  font-size: 15px;
+}
+.bench .context b {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--vp-c-text-1);
+}
+.bench h2,
+.bench h3 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--vp-c-text-1);
+}
+.bench h2 {
+  font-size: 21px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.bench h3 {
+  font-size: 17px;
+  margin: 26px 0 12px;
+}
+.bench .table-head,
+.bench .life {
+  margin: 26px 0 12px;
+}
+.bench .life p:not(.note) {
+  font-size: 15px;
+  margin-top: 12px;
+}
+.bench .note {
+  line-height: 1.55;
+  margin: 10px 0 14px;
+}
+.bench .scale-row {
+  margin: 12px 0 0;
+}
+.bench .scale {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  font-size: 12px;
+}
+.bench .scale span {
+  color: var(--ink);
+  text-align: center;
+  min-width: 60px;
+  border-radius: 4px;
+  padding: 4px 9px;
+  white-space: nowrap;
+}
+.bench .scroll {
+  isolation: isolate;
+  overflow: auto;
+  max-height: 74vh;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-top: 12px;
+}
+.bench table {
+  display: table;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.bench td,
+.bench th {
+  border: 0;
+  border-bottom: 1px solid var(--vp-c-bg);
+  padding: 9px 12px;
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 500;
+  vertical-align: middle;
+}
+.bench th {
+  background: var(--vp-c-bg-soft);
+  font-weight: 600;
+}
+.bench thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  font-size: 12px;
+}
+.bench th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 170px;
+}
+.bench thead th:first-child {
+  z-index: 3;
+}
+.bench tbody th {
+  border-bottom-color: var(--line);
+  background: var(--vp-c-bg);
+}
+.bench tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.bench th small {
+  font-size: 11px;
+  font-weight: 450;
+  margin-left: 6px;
+}
+.bench th[aria-sort="ascending"] button {
+  color: var(--vp-c-brand-1);
+}
+.bench .ranking th:first-child {
+  min-width: 225px;
+}
+.bench .ranking th button {
+  font-size: 12px;
+}
+.bench .ranking th[aria-sort="none"] span {
+  opacity: 0.6;
+}
+.bench .ranking th[aria-sort="none"] button:hover span {
+  opacity: 1;
+}
+.bench .place {
+  display: inline-block;
+  width: 25px;
+  color: var(--vp-c-text-2);
+  font-weight: 450;
+  font-size: 12px;
+}
+.bench .current th {
+  color: var(--vp-c-brand-1);
+  box-shadow: inset 3px 0 var(--vp-c-brand-1);
+}
+.bench .current th,
+.bench .overall th {
+  font-weight: 750;
+}
+.bench td[data-value] {
+  color: var(--ink);
+  border-left: 1px solid var(--vp-c-bg);
+}
+.bench td.best,
+.bench .scale span.best {
+  color: #fff;
+  font-weight: 750;
+}
+.bench .matrix thead th:not(:first-child) {
+  white-space: nowrap;
+  min-width: 96px;
+  vertical-align: bottom;
+}
+.bench .matrix th:first-child {
+  min-width: 255px;
+}
+.bench .matrix th small,
+.bench .versions th small {
+  margin: 0;
+  display: block;
+}
+.bench .versions th:first-child {
+  max-width: 380px;
+}
+.bench .versions td:not([data-value]) {
+  border-bottom-color: var(--line);
+}
+.bench tbody tr:hover th {
+  background: var(--vp-c-bg-soft);
+}
+@media (max-width: 1150px) {
+  .bench th,
+  .bench td {
+    padding: 8px;
+  }
+  .bench .hardware {
+    margin-left: 0;
+  }
+}
+@media (max-width: 760px), (min-width: 960px) and (max-width: 1070px) {
+  .bench .highlight {
+    grid-template-columns: 1fr 1fr;
+    gap: 14px 0;
+    padding: 16px 0;
+  }
+  .bench .highlight > div:nth-child(3) {
+    border-left: 0;
+  }
+  .bench .controls {
+    gap: 8px;
+  }
+  .bench .switch button {
+    padding: 6px 10px;
+  }
+  .bench .ranking th:first-child,
+  .bench .matrix th:first-child,
+  .bench th:first-child {
+    min-width: min(42vw, 180px);
+    max-width: min(42vw, 180px);
+    font-size: 12px;
+  }
+  .bench .ranking th small {
+    display: block;
+    margin-left: 19px;
+  }
+  .bench .place {
+    width: 19px;
+  }
+  .bench .matrix thead th:not(:first-child) {
+    min-width: 82px;
+    font-size: 11px;
+  }
+  .bench .scale {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+@media print {
+  .bench {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .bench .scroll {
+    max-height: none;
+    overflow: visible;
+  }
+  .bench tr {
+    break-inside: avoid;
+  }
+}
