@@ -74,6 +74,19 @@ npm run build         # перегенерировать контент + про
 Markdown. По умолчанию сайт берёт первый содержательный абзац.
 Одинаковые пути в двух языковых версиях нужны для ссылок на перевод.
 
+### Аналитика сайта
+
+Добавьте `nrgy.js.org` в Cloudflare Web Analytics по инструкции для сайтов
+вне прокси Cloudflare. В **Manage site** скопируйте значение `token` из
+атрибута `data-cf-beacon` в сниппете. В GitHub откройте **Settings →
+Secrets and variables → Actions → Variables** и сохраните его в переменной
+репозитория `CLOUDFLARE_WEB_ANALYTICS_TOKEN`. [Инструкция Cloudflare](https://developers.cloudflare.com/web-analytics/get-started/)
+
+Workflow GitHub Pages передаёт переменную в сборку VitePress. Если переменная
+задана, VitePress добавляет скрипт в обе языковые версии. После публикации
+откройте сайт и проверьте в панели Network браузера, что отправляется `POST`
+на `https://cloudflareinsights.com/cdn-cgi/rum`.
+
 ### Когда нужно обновлять конфигурацию сайта
 
 - Если меняется структура документации, обновляйте sidebar и navigation в

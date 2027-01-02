@@ -38,6 +38,8 @@ jobs:
 
       - name: Build website
         working-directory: website
+        env:
+          CLOUDFLARE_WEB_ANALYTICS_TOKEN: ${{ vars.CLOUDFLARE_WEB_ANALYTICS_TOKEN }}
         run: npm run build
 
       - name: Upload Pages artifact

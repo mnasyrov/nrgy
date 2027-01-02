@@ -59,6 +59,21 @@ export default defineConfig({
     },
   },
   head: [['link', { rel: 'icon', href: '/assets/favicon.svg' }]],
+  transformHead() {
+    const token = process.env.CLOUDFLARE_WEB_ANALYTICS_TOKEN?.trim();
+    if (!token) return;
+
+    return [
+      [
+        'script',
+        {
+          type: 'module',
+          src: 'https://static.cloudflareinsights.com/beacon.min.js',
+          'data-cf-beacon': JSON.stringify({ token }),
+        },
+      ],
+    ];
+  },
 });
 
 function createThemeConfig(locale: 'en' | 'ru') {

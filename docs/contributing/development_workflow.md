@@ -71,6 +71,19 @@ Set `description` in a page's front matter for a custom search snippet.
 Otherwise the site uses the first substantial paragraph. Keep both
 language versions at matching paths so their alternate links resolve.
 
+### Website Analytics
+
+Add `nrgy.js.org` in Cloudflare Web Analytics using the setup for sites hosted
+outside the Cloudflare proxy. In **Manage site**, copy the `token` value from
+the snippet's `data-cf-beacon` attribute. Set it in GitHub under **Settings →
+Secrets and variables → Actions → Variables** as the repository variable
+`CLOUDFLARE_WEB_ANALYTICS_TOKEN`. [Cloudflare setup guide](https://developers.cloudflare.com/web-analytics/get-started/)
+
+The GitHub Pages workflow passes the variable to the VitePress build. VitePress
+includes the script on both language versions when the variable has a value.
+After deploying, open the published site and check for a `POST` to
+`https://cloudflareinsights.com/cdn-cgi/rum` in the browser's Network panel.
+
 ### When Website Config Must Be Updated
 
 - If the documentation structure changes, update the sidebar and navigation in
